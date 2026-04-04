@@ -60,6 +60,11 @@ func main() {
 
 	routes.SetupRoutes(router, pool)
 
+	port := os.Getenv("PORT")
+	if port == "" {
+		port = "8080" // local fallback
+	}
+
 	// Start the server
-	router.Run(":8080") // You can set the port here
+	router.Run(":" + port) // Bind server to configured port
 }
