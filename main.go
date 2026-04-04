@@ -24,14 +24,11 @@ func main() {
 
 	// Set up CORS middleware to allow requests from all origins
 	router.Use(cors.New(cors.Config{
-		AllowOrigins: []string{
-			"http://localhost:5173",
-			"https://inventory-frontend.software-gkdecor.workers.dev",
-		}, // Allow all origins
+		AllowOrigins:     []string{"*"},
 		AllowMethods:     []string{"GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"},                                                             // Allow specific methods
 		AllowHeaders:     []string{"Origin", "Authorization", "Content-Type", "api-secret", "mid", "X-Access-Token", "X-Signature-Token", "X-Mid"}, // Allow specific headers
 		ExposeHeaders:    []string{"Content-Length"},
-		AllowCredentials: true,
+		AllowCredentials: false,
 	}))
 
 	router.Use(gin.Recovery())
