@@ -7,6 +7,7 @@ import (
 	"gk-decor/internal/db/queries"
 	"gk-decor/internal/routes"
 	"log"
+	"os"
 	"time"
 
 	"github.com/gin-contrib/cors"
@@ -35,7 +36,7 @@ func main() {
 	if true {
 		fmt.Println("📦 Running database migrations...")
 		mctx, cancelMig := context.WithTimeout(context.Background(), 30*time.Second)
-		if err := migrations.Up(mctx, "postgres://postgres:Axipays@2025@localhost:5432/gkdecor?sslmode=disable"); err != nil {
+		if err := migrations.Up(mctx, os.Getenv("DATABASE_URL")); err != nil {
 			cancelMig()
 			log.Fatalf("migration failed: %s", err.Error())
 		}

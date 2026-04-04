@@ -2,6 +2,7 @@ package routes
 
 import (
 	"gk-decor/internal/handlers"
+	"gk-decor/internal/middleware"
 	"gk-decor/internal/store"
 
 	"github.com/gin-gonic/gin"
@@ -9,30 +10,64 @@ import (
 )
 
 func SetupRoutes(router *gin.Engine, pool *pgxpool.Pool) {
-	api := router.Group("/api")
-
 	queries := store.New(pool)
 
+	api := router.Group("/api")
+
+	// ── Public ────────────────────────────────────────────────────────────────
 	api.POST("/login", handlers.Login(queries))
 
-	api.POST("/users", handlers.CreateUser(queries))
-	api.GET("/users", handlers.GetUsersExceptAdmin(queries))
+	// ── Authenticated ─────────────────────────────────────────────────────────
+	auth := api.Group("/")
+	auth.Use(middleware.RequireAuth())
 
-	api.POST("/products", handlers.AddProduct(pool, queries))
-	api.GET("/product-names", handlers.DistinctProduct(queries))
-	api.GET("/products", handlers.ListAllProducts(queries))
-	api.GET("/products/search", handlers.GetProductsByName(queries))
-	api.GET("/products/:id", handlers.GetProductByID(queries))
-	api.PUT("/products/:id", handlers.UpdateProduct(queries))
+	// Users
+	auth.POST("/users", handlers.CreateUser(queries))
+	auth.GET("/users", handlers.GetUsersExceptAdmin(queries))
 
-	api.POST("/godowns", handlers.CreateGodown(queries))
-	api.GET("/godowns", handlers.ListGodowns(queries))
-	api.PUT("/godowns/:id", handlers.UpdateGodown(queries))
-	api.DELETE("/godowns/:id", handlers.DeleteGodown(queries))
-	api.GET("/brief-godowns-list", handlers.BriefGodownList(queries))
+	// Products
+	auth.POST("/products", handlers.CreateProduct(queries))
+	auth.GET("/products", handlers.ListProducts(queries))
+	auth.GET("/products/search", handlers.SearchProducts(queries))
+	auth.GET("/products/:id", handlers.GetProductByID(queries))
+	auth.PUT("/products/:id", handlers.UpdateProduct(queries))
+	auth.DELETE("/products/:id", handlers.DeleteProduct(queries))
+	auth.GET("/product-name-list", handlers.GetProductList(queries))
+	auth.GET("/product/image/:id", handlers.GetProductImage(queries))
 
-	api.POST("/inventory/scan", handlers.AdjustInventoryByScan(pool, queries))
-	api.GET("/inventory/godowns/:godown_id", handlers.ListGodownInventory(queries))
-	api.GET("/inventory/products/:product_id", handlers.ListProductInventory(queries))
-	api.GET("/inventory/products-name/:product_name", handlers.ListProductNameInventory(queries))
+	// Rolls
+	auth.POST("/rolls", handlers.AddRoll(pool, queries))
+	auth.GET("/rolls", handlers.ListRolls(queries))
+	auth.GET("/rolls/:id", handlers.GetRollByID(queries))
+	auth.GET("/rolls/barcode/:barcode", handlers.GetRollByBarcode(queries))
+	auth.GET("/rolls/details/:barcode", handlers.GetRollDetailsByBarcode(queries))
+	auth.GET("/rolls/by-product/:product_id", handlers.ListRollsByProduct(queries))
+	auth.PUT("/rolls/:id", handlers.UpdateRoll(queries))
+	auth.DELETE("/rolls/:id", handlers.DeleteRoll(queries))
+
+	// Godowns
+	auth.POST("/godowns", handlers.CreateGodown(queries))
+	auth.GET("/godowns", handlers.ListGodowns(queries))
+	auth.GET("/godowns/brief", handlers.BriefGodownList(queries))
+	auth.PUT("/godowns/:id", handlers.UpdateGodown(queries))
+	auth.DELETE("/godowns/:id", handlers.DeleteGodown(queries))
+
+	// Inventory — IN / OUT
+	auth.POST("/inventory/scan", handlers.AdjustInventoryByScan(pool, queries))
+
+	// Inventory — two-step TRANSFER
+	auth.POST("/inventory/transfer/initiate", handlers.InitiateTransfer(pool, queries))
+	auth.POST("/inventory/transfer/complete", handlers.CompleteTransfer(pool, queries))
+	auth.GET("/inventory/transfer/in-transit", handlers.ListInTransit(queries))
+	auth.GET("/inventory/transfer-by-godown/in-transit", handlers.ListInTransitByGodown(queries))
+
+	// Inventory — views
+	// Query params for history: rollId, productId, godownId, movementType,
+	//   fromDate (RFC3339), toDate (RFC3339), pageSize, pageNumber
+	auth.GET("/inventory/movements", handlers.ListMovementHistory(queries))
+	auth.GET("/inventory/godown/:godown_id", handlers.ListGodownInventory(queries))
+	auth.GET("/inventory/roll/:roll_id", handlers.ListInventoryByRollId(queries))
+	auth.GET("/inventory/roll/barcode/:roll_barcode", handlers.ListInventoryByRollBarcode(queries))
+	auth.GET("/inventory/product/:product_id", handlers.ListInventoryByProduct(queries))
+	auth.GET("/inventory/summary", handlers.GetInventorySummary(queries))
 }

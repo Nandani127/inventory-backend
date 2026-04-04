@@ -11,54 +11,220 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const deleteProduct = `-- name: DeleteProduct :exec
-UPDATE products
-SET
-    deleted_at = NOW(),
-    deleted_by = $2,
-    updated_at = NOW(),
-    updated_by = $2
+const addProductRoll = `-- name: AddProductRoll :one
+
+INSERT INTO product_rolls (product_id, standard_length, price, barcode, created_by, updated_by)
+VALUES ($1, $2, $3, $4, $5, $6)
+RETURNING id, created_at, updated_at, product_id, standard_length, price,barcode
+`
+
+type AddProductRollParams struct {
+	ProductID      int32          `json:"product_id"`
+	StandardLength pgtype.Numeric `json:"standard_length"`
+	Price          pgtype.Numeric `json:"price"`
+	Barcode        string         `json:"barcode"`
+	CreatedBy      *int32         `json:"created_by"`
+	UpdatedBy      *int32         `json:"updated_by"`
+}
+
+type AddProductRollRow struct {
+	ID             int32              `json:"id"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+	ProductID      int32              `json:"product_id"`
+	StandardLength pgtype.Numeric     `json:"standard_length"`
+	Price          pgtype.Numeric     `json:"price"`
+	Barcode        string             `json:"barcode"`
+}
+
+// ============================ Rolls ============================
+func (q *Queries) AddProductRoll(ctx context.Context, arg AddProductRollParams) (AddProductRollRow, error) {
+	row := q.db.QueryRow(ctx, addProductRoll,
+		arg.ProductID,
+		arg.StandardLength,
+		arg.Price,
+		arg.Barcode,
+		arg.CreatedBy,
+		arg.UpdatedBy,
+	)
+	var i AddProductRollRow
+	err := row.Scan(
+		&i.ID,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.ProductID,
+		&i.StandardLength,
+		&i.Price,
+		&i.Barcode,
+	)
+	return i, err
+}
+
+const createProduct = `-- name: CreateProduct :one
+INSERT INTO products (name, color_code, description, image, min_stock_length, remark, created_by, updated_by)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+RETURNING id, created_at, updated_at, name, color_code, description, image, min_stock_length, remark
+`
+
+type CreateProductParams struct {
+	Name           string         `json:"name"`
+	ColorCode      string         `json:"color_code"`
+	Description    *string        `json:"description"`
+	Image          *string        `json:"image"`
+	MinStockLength pgtype.Numeric `json:"min_stock_length"`
+	Remark         *string        `json:"remark"`
+	CreatedBy      *int32         `json:"created_by"`
+	UpdatedBy      *int32         `json:"updated_by"`
+}
+
+type CreateProductRow struct {
+	ID             int32              `json:"id"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+	Name           string             `json:"name"`
+	ColorCode      string             `json:"color_code"`
+	Description    *string            `json:"description"`
+	Image          *string            `json:"image"`
+	MinStockLength pgtype.Numeric     `json:"min_stock_length"`
+	Remark         *string            `json:"remark"`
+}
+
+func (q *Queries) CreateProduct(ctx context.Context, arg CreateProductParams) (CreateProductRow, error) {
+	row := q.db.QueryRow(ctx, createProduct,
+		arg.Name,
+		arg.ColorCode,
+		arg.Description,
+		arg.Image,
+		arg.MinStockLength,
+		arg.Remark,
+		arg.CreatedBy,
+		arg.UpdatedBy,
+	)
+	var i CreateProductRow
+	err := row.Scan(
+		&i.ID,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Name,
+		&i.ColorCode,
+		&i.Description,
+		&i.Image,
+		&i.MinStockLength,
+		&i.Remark,
+	)
+	return i, err
+}
+
+const getProductByID = `-- name: GetProductByID :one
+SELECT id, created_at, updated_at, name, color_code, description, image, min_stock_length, remark, status
+FROM products
 WHERE id = $1 AND deleted_at IS NULL
 `
 
-type DeleteProductParams struct {
-	ID        int32  `json:"id"`
-	DeletedBy *int32 `json:"deleted_by"`
+type GetProductByIDRow struct {
+	ID             int32              `json:"id"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+	Name           string             `json:"name"`
+	ColorCode      string             `json:"color_code"`
+	Description    *string            `json:"description"`
+	Image          *string            `json:"image"`
+	MinStockLength pgtype.Numeric     `json:"min_stock_length"`
+	Remark         *string            `json:"remark"`
+	Status         string             `json:"status"`
 }
 
-func (q *Queries) DeleteProduct(ctx context.Context, arg DeleteProductParams) error {
-	_, err := q.db.Exec(ctx, deleteProduct, arg.ID, arg.DeletedBy)
-	return err
+func (q *Queries) GetProductByID(ctx context.Context, id int32) (GetProductByIDRow, error) {
+	row := q.db.QueryRow(ctx, getProductByID, id)
+	var i GetProductByIDRow
+	err := row.Scan(
+		&i.ID,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Name,
+		&i.ColorCode,
+		&i.Description,
+		&i.Image,
+		&i.MinStockLength,
+		&i.Remark,
+		&i.Status,
+	)
+	return i, err
 }
 
-const getDistinctProducts = `-- name: GetDistinctProducts :many
-SELECT DISTINCT name, color_code, standard_length
+const getProductImage = `-- name: GetProductImage :one
+SELECT image
 FROM products
-WHERE deleted_at IS NULL
-LIMIT $1 OFFSET $2
+WHERE id = $1 AND deleted_at IS NULL
 `
 
-type GetDistinctProductsParams struct {
-	Limit  int32 `json:"limit"`
-	Offset int32 `json:"offset"`
+func (q *Queries) GetProductImage(ctx context.Context, id int32) (*string, error) {
+	row := q.db.QueryRow(ctx, getProductImage, id)
+	var image *string
+	err := row.Scan(&image)
+	return image, err
 }
 
-type GetDistinctProductsRow struct {
-	Name           string         `json:"name"`
-	ColorCode      string         `json:"color_code"`
-	StandardLength pgtype.Numeric `json:"standard_length"`
+const getProductWithRolls = `-- name: GetProductWithRolls :one
+SELECT id, created_at, updated_at, name, color_code, description, image, min_stock_length, remark, status
+FROM products
+WHERE id = $1 AND deleted_at IS NULL
+`
+
+type GetProductWithRollsRow struct {
+	ID             int32              `json:"id"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+	Name           string             `json:"name"`
+	ColorCode      string             `json:"color_code"`
+	Description    *string            `json:"description"`
+	Image          *string            `json:"image"`
+	MinStockLength pgtype.Numeric     `json:"min_stock_length"`
+	Remark         *string            `json:"remark"`
+	Status         string             `json:"status"`
 }
 
-func (q *Queries) GetDistinctProducts(ctx context.Context, arg GetDistinctProductsParams) ([]GetDistinctProductsRow, error) {
-	rows, err := q.db.Query(ctx, getDistinctProducts, arg.Limit, arg.Offset)
+// Returns the product row; rolls fetched separately via ListRollsByProduct
+func (q *Queries) GetProductWithRolls(ctx context.Context, id int32) (GetProductWithRollsRow, error) {
+	row := q.db.QueryRow(ctx, getProductWithRolls, id)
+	var i GetProductWithRollsRow
+	err := row.Scan(
+		&i.ID,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Name,
+		&i.ColorCode,
+		&i.Description,
+		&i.Image,
+		&i.MinStockLength,
+		&i.Remark,
+		&i.Status,
+	)
+	return i, err
+}
+
+const getProductsName = `-- name: GetProductsName :many
+SELECT id, name, color_code
+FROM products
+WHERE deleted_at IS NULL
+`
+
+type GetProductsNameRow struct {
+	ID        int32  `json:"id"`
+	Name      string `json:"name"`
+	ColorCode string `json:"color_code"`
+}
+
+func (q *Queries) GetProductsName(ctx context.Context) ([]GetProductsNameRow, error) {
+	rows, err := q.db.Query(ctx, getProductsName)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []GetDistinctProductsRow
+	var items []GetProductsNameRow
 	for rows.Next() {
-		var i GetDistinctProductsRow
-		if err := rows.Scan(&i.Name, &i.ColorCode, &i.StandardLength); err != nil {
+		var i GetProductsNameRow
+		if err := rows.Scan(&i.ID, &i.Name, &i.ColorCode); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -69,95 +235,175 @@ func (q *Queries) GetDistinctProducts(ctx context.Context, arg GetDistinctProduc
 	return items, nil
 }
 
-const getProductByID = `-- name: GetProductByID :one
-SELECT id, created_at, created_by, updated_at, updated_by, barcode, name, description, category, price, color_code, standard_length, min_stock_length
-FROM products
-WHERE id = $1 AND deleted_at IS NULL
+const getRollByBarcode = `-- name: GetRollByBarcode :one
+SELECT
+  pr.id, pr.created_at, pr.updated_at,
+  pr.product_id, pr.standard_length, pr.price, pr.barcode,
+  p.name AS product_name, p.color_code, p.description
+FROM product_rolls pr
+INNER JOIN products p ON p.id = pr.product_id
+WHERE pr.barcode = $1 AND pr.deleted_at IS NULL AND p.deleted_at IS NULL
 `
 
-type GetProductByIDRow struct {
+type GetRollByBarcodeRow struct {
 	ID             int32              `json:"id"`
 	CreatedAt      pgtype.Timestamptz `json:"created_at"`
-	CreatedBy      *int32             `json:"created_by"`
 	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
-	UpdatedBy      *int32             `json:"updated_by"`
-	Barcode        string             `json:"barcode"`
-	Name           string             `json:"name"`
-	Description    *string            `json:"description"`
-	Category       *string            `json:"category"`
-	Price          pgtype.Numeric     `json:"price"`
-	ColorCode      string             `json:"color_code"`
+	ProductID      int32              `json:"product_id"`
 	StandardLength pgtype.Numeric     `json:"standard_length"`
-	MinStockLength pgtype.Numeric     `json:"min_stock_length"`
+	Price          pgtype.Numeric     `json:"price"`
+	Barcode        string             `json:"barcode"`
+	ProductName    string             `json:"product_name"`
+	ColorCode      string             `json:"color_code"`
+	Description    *string            `json:"description"`
 }
 
-func (q *Queries) GetProductByID(ctx context.Context, id int32) (GetProductByIDRow, error) {
-	row := q.db.QueryRow(ctx, getProductByID, id)
-	var i GetProductByIDRow
+func (q *Queries) GetRollByBarcode(ctx context.Context, barcode string) (GetRollByBarcodeRow, error) {
+	row := q.db.QueryRow(ctx, getRollByBarcode, barcode)
+	var i GetRollByBarcodeRow
 	err := row.Scan(
 		&i.ID,
 		&i.CreatedAt,
-		&i.CreatedBy,
 		&i.UpdatedAt,
-		&i.UpdatedBy,
-		&i.Barcode,
-		&i.Name,
-		&i.Description,
-		&i.Category,
-		&i.Price,
-		&i.ColorCode,
+		&i.ProductID,
 		&i.StandardLength,
-		&i.MinStockLength,
+		&i.Price,
+		&i.Barcode,
+		&i.ProductName,
+		&i.ColorCode,
+		&i.Description,
 	)
 	return i, err
 }
 
-const getProductsByName = `-- name: GetProductsByName :many
-SELECT id, created_at, created_by, updated_at, updated_by, barcode, name, description, category, price, color_code, standard_length, min_stock_length
-FROM products
-WHERE name = $1 AND deleted_at IS NULL
-ORDER BY id DESC
+const getRollByID = `-- name: GetRollByID :one
+SELECT
+  pr.id, pr.created_at, pr.updated_at,
+  pr.product_id, pr.standard_length, pr.price, pr.barcode,
+  p.name AS product_name, p.color_code, p.description
+FROM product_rolls pr
+INNER JOIN products p ON p.id = pr.product_id
+WHERE pr.id = $1 AND pr.deleted_at IS NULL AND p.deleted_at IS NULL
 `
 
-type GetProductsByNameRow struct {
+type GetRollByIDRow struct {
 	ID             int32              `json:"id"`
 	CreatedAt      pgtype.Timestamptz `json:"created_at"`
-	CreatedBy      *int32             `json:"created_by"`
 	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
-	UpdatedBy      *int32             `json:"updated_by"`
-	Barcode        string             `json:"barcode"`
-	Name           string             `json:"name"`
-	Description    *string            `json:"description"`
-	Category       *string            `json:"category"`
-	Price          pgtype.Numeric     `json:"price"`
-	ColorCode      string             `json:"color_code"`
+	ProductID      int32              `json:"product_id"`
 	StandardLength pgtype.Numeric     `json:"standard_length"`
-	MinStockLength pgtype.Numeric     `json:"min_stock_length"`
+	Price          pgtype.Numeric     `json:"price"`
+	Barcode        string             `json:"barcode"`
+	ProductName    string             `json:"product_name"`
+	ColorCode      string             `json:"color_code"`
+	Description    *string            `json:"description"`
 }
 
-func (q *Queries) GetProductsByName(ctx context.Context, name string) ([]GetProductsByNameRow, error) {
-	rows, err := q.db.Query(ctx, getProductsByName, name)
+func (q *Queries) GetRollByID(ctx context.Context, id int32) (GetRollByIDRow, error) {
+	row := q.db.QueryRow(ctx, getRollByID, id)
+	var i GetRollByIDRow
+	err := row.Scan(
+		&i.ID,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.ProductID,
+		&i.StandardLength,
+		&i.Price,
+		&i.Barcode,
+		&i.ProductName,
+		&i.ColorCode,
+		&i.Description,
+	)
+	return i, err
+}
+
+const getRollDetailsByBarcode = `-- name: GetRollDetailsByBarcode :one
+SELECT
+  pr.id, pr.standard_length, pr.barcode,
+  p.name AS product_name, p.color_code,  p.image,
+  COALESCE(SUM(gi.total_length), 0) AS total_length
+FROM product_rolls pr
+INNER JOIN products p ON p.id = pr.product_id
+LEFT JOIN godown_inventory gi ON gi.roll_id = pr.id
+WHERE pr.barcode = $1 AND pr.deleted_at IS NULL AND p.deleted_at IS NULL
+GROUP BY pr.id, p.id
+`
+
+type GetRollDetailsByBarcodeRow struct {
+	ID             int32          `json:"id"`
+	StandardLength pgtype.Numeric `json:"standard_length"`
+	Barcode        string         `json:"barcode"`
+	ProductName    string         `json:"product_name"`
+	ColorCode      string         `json:"color_code"`
+	Image          *string        `json:"image"`
+	TotalLength    interface{}    `json:"total_length"`
+}
+
+func (q *Queries) GetRollDetailsByBarcode(ctx context.Context, barcode string) (GetRollDetailsByBarcodeRow, error) {
+	row := q.db.QueryRow(ctx, getRollDetailsByBarcode, barcode)
+	var i GetRollDetailsByBarcodeRow
+	err := row.Scan(
+		&i.ID,
+		&i.StandardLength,
+		&i.Barcode,
+		&i.ProductName,
+		&i.ColorCode,
+		&i.Image,
+		&i.TotalLength,
+	)
+	return i, err
+}
+
+const listOtherVariantsByName = `-- name: ListOtherVariantsByName :many
+SELECT id, created_at, updated_at, name, color_code, description, image, min_stock_length, remark, status
+FROM products
+WHERE deleted_at IS NULL
+  AND name = $1
+  AND id <> $2
+  AND color_code <> $3
+ORDER BY color_code ASC
+`
+
+type ListOtherVariantsByNameParams struct {
+	Name      string `json:"name"`
+	CurrentID int32  `json:"current_id"`
+	ColorCode string `json:"color_code"`
+}
+
+type ListOtherVariantsByNameRow struct {
+	ID             int32              `json:"id"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+	Name           string             `json:"name"`
+	ColorCode      string             `json:"color_code"`
+	Description    *string            `json:"description"`
+	Image          *string            `json:"image"`
+	MinStockLength pgtype.Numeric     `json:"min_stock_length"`
+	Remark         *string            `json:"remark"`
+	Status         string             `json:"status"`
+}
+
+// Returns products with same name but different color, excluding the current product.
+func (q *Queries) ListOtherVariantsByName(ctx context.Context, arg ListOtherVariantsByNameParams) ([]ListOtherVariantsByNameRow, error) {
+	rows, err := q.db.Query(ctx, listOtherVariantsByName, arg.Name, arg.CurrentID, arg.ColorCode)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []GetProductsByNameRow
+	var items []ListOtherVariantsByNameRow
 	for rows.Next() {
-		var i GetProductsByNameRow
+		var i ListOtherVariantsByNameRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.CreatedAt,
-			&i.CreatedBy,
 			&i.UpdatedAt,
-			&i.UpdatedBy,
-			&i.Barcode,
 			&i.Name,
-			&i.Description,
-			&i.Category,
-			&i.Price,
 			&i.ColorCode,
-			&i.StandardLength,
+			&i.Description,
+			&i.Image,
 			&i.MinStockLength,
+			&i.Remark,
+			&i.Status,
 		); err != nil {
 			return nil, err
 		}
@@ -170,8 +416,10 @@ func (q *Queries) GetProductsByName(ctx context.Context, name string) ([]GetProd
 }
 
 const listProducts = `-- name: ListProducts :many
-SELECT id, created_at, created_by, updated_at, updated_by, name, description, category, price, color_code, standard_length, min_stock_length, barcode,
-       COUNT(*) OVER() AS total_products
+SELECT
+  id, created_at, updated_at, name, color_code,
+  description, image, min_stock_length, remark, status,
+  COUNT(*) OVER() AS total_count
 FROM products
 WHERE deleted_at IS NULL
 ORDER BY id DESC
@@ -186,18 +434,15 @@ type ListProductsParams struct {
 type ListProductsRow struct {
 	ID             int32              `json:"id"`
 	CreatedAt      pgtype.Timestamptz `json:"created_at"`
-	CreatedBy      *int32             `json:"created_by"`
 	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
-	UpdatedBy      *int32             `json:"updated_by"`
 	Name           string             `json:"name"`
-	Description    *string            `json:"description"`
-	Category       *string            `json:"category"`
-	Price          pgtype.Numeric     `json:"price"`
 	ColorCode      string             `json:"color_code"`
-	StandardLength pgtype.Numeric     `json:"standard_length"`
+	Description    *string            `json:"description"`
+	Image          *string            `json:"image"`
 	MinStockLength pgtype.Numeric     `json:"min_stock_length"`
-	Barcode        string             `json:"barcode"`
-	TotalProducts  int64              `json:"total_products"`
+	Remark         *string            `json:"remark"`
+	Status         string             `json:"status"`
+	TotalCount     int64              `json:"total_count"`
 }
 
 func (q *Queries) ListProducts(ctx context.Context, arg ListProductsParams) ([]ListProductsRow, error) {
@@ -212,18 +457,15 @@ func (q *Queries) ListProducts(ctx context.Context, arg ListProductsParams) ([]L
 		if err := rows.Scan(
 			&i.ID,
 			&i.CreatedAt,
-			&i.CreatedBy,
 			&i.UpdatedAt,
-			&i.UpdatedBy,
 			&i.Name,
-			&i.Description,
-			&i.Category,
-			&i.Price,
 			&i.ColorCode,
-			&i.StandardLength,
+			&i.Description,
+			&i.Image,
 			&i.MinStockLength,
-			&i.Barcode,
-			&i.TotalProducts,
+			&i.Remark,
+			&i.Status,
+			&i.TotalCount,
 		); err != nil {
 			return nil, err
 		}
@@ -235,141 +477,388 @@ func (q *Queries) ListProducts(ctx context.Context, arg ListProductsParams) ([]L
 	return items, nil
 }
 
+const listRolls = `-- name: ListRolls :many
+SELECT
+  pr.id, pr.created_at, pr.updated_at,
+  pr.product_id, pr.standard_length, pr.price, pr.barcode,
+  p.name AS product_name, p.color_code,
+  COUNT(*) OVER() AS total_count
+FROM product_rolls pr
+INNER JOIN products p ON p.id = pr.product_id
+WHERE pr.deleted_at IS NULL AND p.deleted_at IS NULL
+  AND ($1::varchar IS NULL OR p.name ILIKE '%' || $1 || '%')
+ORDER BY p.name ASC, pr.standard_length ASC
+LIMIT $2 OFFSET $3
+`
+
+type ListRollsParams struct {
+	Column1 string `json:"column_1"`
+	Limit   int32  `json:"limit"`
+	Offset  int32  `json:"offset"`
+}
+
+type ListRollsRow struct {
+	ID             int32              `json:"id"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+	ProductID      int32              `json:"product_id"`
+	StandardLength pgtype.Numeric     `json:"standard_length"`
+	Price          pgtype.Numeric     `json:"price"`
+	Barcode        string             `json:"barcode"`
+	ProductName    string             `json:"product_name"`
+	ColorCode      string             `json:"color_code"`
+	TotalCount     int64              `json:"total_count"`
+}
+
+// Full paginated roll list with parent product info
+func (q *Queries) ListRolls(ctx context.Context, arg ListRollsParams) ([]ListRollsRow, error) {
+	rows, err := q.db.Query(ctx, listRolls, arg.Column1, arg.Limit, arg.Offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListRollsRow
+	for rows.Next() {
+		var i ListRollsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.ProductID,
+			&i.StandardLength,
+			&i.Price,
+			&i.Barcode,
+			&i.ProductName,
+			&i.ColorCode,
+			&i.TotalCount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRollsByProduct = `-- name: ListRollsByProduct :many
+SELECT
+  pr.id, pr.created_at, pr.updated_at,
+  pr.product_id, pr.standard_length, pr.price, pr.barcode,
+  p.name AS product_name, p.color_code
+FROM product_rolls pr
+INNER JOIN products p ON p.id = pr.product_id
+WHERE pr.product_id = $1 AND pr.deleted_at IS NULL
+ORDER BY pr.standard_length ASC
+`
+
+type ListRollsByProductRow struct {
+	ID             int32              `json:"id"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+	ProductID      int32              `json:"product_id"`
+	StandardLength pgtype.Numeric     `json:"standard_length"`
+	Price          pgtype.Numeric     `json:"price"`
+	Barcode        string             `json:"barcode"`
+	ProductName    string             `json:"product_name"`
+	ColorCode      string             `json:"color_code"`
+}
+
+func (q *Queries) ListRollsByProduct(ctx context.Context, productID int32) ([]ListRollsByProductRow, error) {
+	rows, err := q.db.Query(ctx, listRollsByProduct, productID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListRollsByProductRow
+	for rows.Next() {
+		var i ListRollsByProductRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.ProductID,
+			&i.StandardLength,
+			&i.Price,
+			&i.Barcode,
+			&i.ProductName,
+			&i.ColorCode,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const searchProducts = `-- name: SearchProducts :many
+SELECT
+  id, created_at, updated_at, name, color_code,
+  description, image, min_stock_length, remark, status,
+  COUNT(*) OVER() AS total_count
+FROM products
+WHERE deleted_at IS NULL
+  AND ($1::varchar IS NULL OR $1 = '' OR name ILIKE '%' || $1 || '%')
+  AND ($2::varchar IS NULL OR $2 = '' OR color_code = $2)
+ORDER BY name ASC
+LIMIT $3 OFFSET $4
+`
+
+type SearchProductsParams struct {
+	Column1 string `json:"column_1"`
+	Column2 string `json:"column_2"`
+	Limit   int32  `json:"limit"`
+	Offset  int32  `json:"offset"`
+}
+
+type SearchProductsRow struct {
+	ID             int32              `json:"id"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+	Name           string             `json:"name"`
+	ColorCode      string             `json:"color_code"`
+	Description    *string            `json:"description"`
+	Image          *string            `json:"image"`
+	MinStockLength pgtype.Numeric     `json:"min_stock_length"`
+	Remark         *string            `json:"remark"`
+	Status         string             `json:"status"`
+	TotalCount     int64              `json:"total_count"`
+}
+
+// partial ILIKE search on name, exact on color_code (pass NULL/empty to skip either filter)
+func (q *Queries) SearchProducts(ctx context.Context, arg SearchProductsParams) ([]SearchProductsRow, error) {
+	rows, err := q.db.Query(ctx, searchProducts,
+		arg.Column1,
+		arg.Column2,
+		arg.Limit,
+		arg.Offset,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SearchProductsRow
+	for rows.Next() {
+		var i SearchProductsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.Name,
+			&i.ColorCode,
+			&i.Description,
+			&i.Image,
+			&i.MinStockLength,
+			&i.Remark,
+			&i.Status,
+			&i.TotalCount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const softDeleteProduct = `-- name: SoftDeleteProduct :exec
+UPDATE products
+SET deleted_at = now(), deleted_by = $2
+WHERE id = $1 AND deleted_at IS NULL
+`
+
+type SoftDeleteProductParams struct {
+	ID        int32  `json:"id"`
+	DeletedBy *int32 `json:"deleted_by"`
+}
+
+func (q *Queries) SoftDeleteProduct(ctx context.Context, arg SoftDeleteProductParams) error {
+	_, err := q.db.Exec(ctx, softDeleteProduct, arg.ID, arg.DeletedBy)
+	return err
+}
+
+const softDeleteRoll = `-- name: SoftDeleteRoll :exec
+UPDATE product_rolls
+SET deleted_at = now(), deleted_by = $2, updated_at = now(), updated_by = $2
+WHERE id = $1 AND deleted_at IS NULL
+`
+
+type SoftDeleteRollParams struct {
+	ID        int32  `json:"id"`
+	DeletedBy *int32 `json:"deleted_by"`
+}
+
+func (q *Queries) SoftDeleteRoll(ctx context.Context, arg SoftDeleteRollParams) error {
+	_, err := q.db.Exec(ctx, softDeleteRoll, arg.ID, arg.DeletedBy)
+	return err
+}
+
 const updateProduct = `-- name: UpdateProduct :one
 UPDATE products
 SET
-    name = $2,
-    description = $3,
-    category = $4,
-    price = $5,
-    color_code = $6,
-    standard_length = $7,
-    min_stock_length = $8,
-    updated_at = NOW(),
-    updated_by = $9
+  name          = $2,
+  color_code    = $3,
+  description   = $4,
+  image         = $5,
+  min_stock_length = $6,
+  remark        = $7,
+  status        = $8,
+  updated_at    = now(),
+  updated_by    = $9
 WHERE id = $1 AND deleted_at IS NULL
-RETURNING id, created_at, created_by, updated_at, updated_by, name, description, category, price, color_code, standard_length, min_stock_length
+RETURNING id, created_at, updated_at, name, color_code, description, image, min_stock_length, remark, status
 `
 
 type UpdateProductParams struct {
 	ID             int32          `json:"id"`
 	Name           string         `json:"name"`
-	Description    *string        `json:"description"`
-	Category       *string        `json:"category"`
-	Price          pgtype.Numeric `json:"price"`
 	ColorCode      string         `json:"color_code"`
-	StandardLength pgtype.Numeric `json:"standard_length"`
+	Description    *string        `json:"description"`
+	Image          *string        `json:"image"`
 	MinStockLength pgtype.Numeric `json:"min_stock_length"`
+	Remark         *string        `json:"remark"`
+	Status         string         `json:"status"`
 	UpdatedBy      *int32         `json:"updated_by"`
 }
 
 type UpdateProductRow struct {
 	ID             int32              `json:"id"`
 	CreatedAt      pgtype.Timestamptz `json:"created_at"`
-	CreatedBy      *int32             `json:"created_by"`
 	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
-	UpdatedBy      *int32             `json:"updated_by"`
 	Name           string             `json:"name"`
-	Description    *string            `json:"description"`
-	Category       *string            `json:"category"`
-	Price          pgtype.Numeric     `json:"price"`
 	ColorCode      string             `json:"color_code"`
-	StandardLength pgtype.Numeric     `json:"standard_length"`
+	Description    *string            `json:"description"`
+	Image          *string            `json:"image"`
 	MinStockLength pgtype.Numeric     `json:"min_stock_length"`
+	Remark         *string            `json:"remark"`
+	Status         string             `json:"status"`
 }
 
 func (q *Queries) UpdateProduct(ctx context.Context, arg UpdateProductParams) (UpdateProductRow, error) {
 	row := q.db.QueryRow(ctx, updateProduct,
 		arg.ID,
 		arg.Name,
-		arg.Description,
-		arg.Category,
-		arg.Price,
 		arg.ColorCode,
-		arg.StandardLength,
+		arg.Description,
+		arg.Image,
 		arg.MinStockLength,
+		arg.Remark,
+		arg.Status,
 		arg.UpdatedBy,
 	)
 	var i UpdateProductRow
 	err := row.Scan(
 		&i.ID,
 		&i.CreatedAt,
-		&i.CreatedBy,
 		&i.UpdatedAt,
-		&i.UpdatedBy,
 		&i.Name,
-		&i.Description,
-		&i.Category,
-		&i.Price,
 		&i.ColorCode,
-		&i.StandardLength,
+		&i.Description,
+		&i.Image,
 		&i.MinStockLength,
+		&i.Remark,
+		&i.Status,
 	)
 	return i, err
 }
 
-const upsertProductSKU = `-- name: UpsertProductSKU :one
-INSERT INTO products (
-  name, description, category, price,
-  color_code, barcode, standard_length,
-  min_stock_length,
-  created_by, updated_by
-)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9)
-ON CONFLICT (name, color_code, standard_length)
-WHERE deleted_at IS NULL
-DO UPDATE SET
-  description = COALESCE(EXCLUDED.description, products.description),
-  category    = COALESCE(EXCLUDED.category, products.category),
-  price       = COALESCE(EXCLUDED.price, products.price),
-  barcode     = COALESCE(products.barcode, EXCLUDED.barcode),
-  min_stock_length = COALESCE(EXCLUDED.min_stock_length, products.min_stock_length),
-  updated_at = now(),
-  updated_by = EXCLUDED.updated_by
-RETURNING id, created_at, created_by, updated_at, updated_by, deleted_at, deleted_by, name, color_code, standard_length, barcode, description, category, price, min_stock_length
+const updateProductStatus = `-- name: UpdateProductStatus :one
+UPDATE products
+SET
+  status        = $2,
+  updated_at    = now(),
+  updated_by    = $3
+WHERE id = $1 AND deleted_at IS NULL
+RETURNING id, created_at, updated_at, name, color_code, description, image, min_stock_length, remark, status
 `
 
-type UpsertProductSKUParams struct {
-	Name           string         `json:"name"`
-	Description    *string        `json:"description"`
-	Category       *string        `json:"category"`
-	Price          pgtype.Numeric `json:"price"`
-	ColorCode      string         `json:"color_code"`
-	Barcode        string         `json:"barcode"`
-	StandardLength pgtype.Numeric `json:"standard_length"`
-	MinStockLength pgtype.Numeric `json:"min_stock_length"`
-	CreatedBy      *int32         `json:"created_by"`
+type UpdateProductStatusParams struct {
+	ID        int32  `json:"id"`
+	Status    string `json:"status"`
+	UpdatedBy *int32 `json:"updated_by"`
 }
 
-func (q *Queries) UpsertProductSKU(ctx context.Context, arg UpsertProductSKUParams) (Product, error) {
-	row := q.db.QueryRow(ctx, upsertProductSKU,
-		arg.Name,
-		arg.Description,
-		arg.Category,
-		arg.Price,
-		arg.ColorCode,
-		arg.Barcode,
-		arg.StandardLength,
-		arg.MinStockLength,
-		arg.CreatedBy,
-	)
-	var i Product
+type UpdateProductStatusRow struct {
+	ID             int32              `json:"id"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+	Name           string             `json:"name"`
+	ColorCode      string             `json:"color_code"`
+	Description    *string            `json:"description"`
+	Image          *string            `json:"image"`
+	MinStockLength pgtype.Numeric     `json:"min_stock_length"`
+	Remark         *string            `json:"remark"`
+	Status         string             `json:"status"`
+}
+
+func (q *Queries) UpdateProductStatus(ctx context.Context, arg UpdateProductStatusParams) (UpdateProductStatusRow, error) {
+	row := q.db.QueryRow(ctx, updateProductStatus, arg.ID, arg.Status, arg.UpdatedBy)
+	var i UpdateProductStatusRow
 	err := row.Scan(
 		&i.ID,
 		&i.CreatedAt,
-		&i.CreatedBy,
 		&i.UpdatedAt,
-		&i.UpdatedBy,
-		&i.DeletedAt,
-		&i.DeletedBy,
 		&i.Name,
 		&i.ColorCode,
-		&i.StandardLength,
-		&i.Barcode,
 		&i.Description,
-		&i.Category,
-		&i.Price,
+		&i.Image,
 		&i.MinStockLength,
+		&i.Remark,
+		&i.Status,
+	)
+	return i, err
+}
+
+const updateRoll = `-- name: UpdateRoll :one
+UPDATE product_rolls
+SET
+  standard_length = $2,
+  price           = $3,
+  updated_at      = now(),
+  updated_by      = $4
+WHERE id = $1 AND deleted_at IS NULL
+RETURNING id, created_at, updated_at, product_id, standard_length, price, barcode
+`
+
+type UpdateRollParams struct {
+	ID             int32          `json:"id"`
+	StandardLength pgtype.Numeric `json:"standard_length"`
+	Price          pgtype.Numeric `json:"price"`
+	UpdatedBy      *int32         `json:"updated_by"`
+}
+
+type UpdateRollRow struct {
+	ID             int32              `json:"id"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+	ProductID      int32              `json:"product_id"`
+	StandardLength pgtype.Numeric     `json:"standard_length"`
+	Price          pgtype.Numeric     `json:"price"`
+	Barcode        string             `json:"barcode"`
+}
+
+func (q *Queries) UpdateRoll(ctx context.Context, arg UpdateRollParams) (UpdateRollRow, error) {
+	row := q.db.QueryRow(ctx, updateRoll,
+		arg.ID,
+		arg.StandardLength,
+		arg.Price,
+		arg.UpdatedBy,
+	)
+	var i UpdateRollRow
+	err := row.Scan(
+		&i.ID,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.ProductID,
+		&i.StandardLength,
+		&i.Price,
+		&i.Barcode,
 	)
 	return i, err
 }

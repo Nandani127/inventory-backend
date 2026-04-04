@@ -23,15 +23,15 @@ type GodownInventory struct {
 	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
 	UpdatedBy   *int32             `json:"updated_by"`
 	GodownID    int32              `json:"godown_id"`
-	ProductID   int32              `json:"product_id"`
-	StockLength pgtype.Numeric     `json:"stock_length"`
+	RollID      int32              `json:"roll_id"`
+	TotalLength pgtype.Numeric     `json:"total_length"`
 }
 
 type InventoryMovement struct {
 	ID              int32              `json:"id"`
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`
 	CreatedBy       *int32             `json:"created_by"`
-	ProductID       int32              `json:"product_id"`
+	RollID          int32              `json:"roll_id"`
 	FromGodownID    *int32             `json:"from_godown_id"`
 	ToGodownID      *int32             `json:"to_godown_id"`
 	MovementType    string             `json:"movement_type"`
@@ -53,12 +53,25 @@ type Product struct {
 	DeletedBy      *int32             `json:"deleted_by"`
 	Name           string             `json:"name"`
 	ColorCode      string             `json:"color_code"`
-	StandardLength pgtype.Numeric     `json:"standard_length"`
-	Barcode        string             `json:"barcode"`
 	Description    *string            `json:"description"`
-	Category       *string            `json:"category"`
-	Price          pgtype.Numeric     `json:"price"`
 	MinStockLength pgtype.Numeric     `json:"min_stock_length"`
+	Image          *string            `json:"image"`
+	Remark         *string            `json:"remark"`
+	Status         string             `json:"status"`
+}
+
+type ProductRoll struct {
+	ID             int32              `json:"id"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	CreatedBy      *int32             `json:"created_by"`
+	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+	UpdatedBy      *int32             `json:"updated_by"`
+	DeletedAt      pgtype.Timestamptz `json:"deleted_at"`
+	DeletedBy      *int32             `json:"deleted_by"`
+	ProductID      int32              `json:"product_id"`
+	StandardLength pgtype.Numeric     `json:"standard_length"`
+	Price          pgtype.Numeric     `json:"price"`
+	Barcode        string             `json:"barcode"`
 }
 
 type User struct {

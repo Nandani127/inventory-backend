@@ -66,8 +66,7 @@ func (q *Queries) CreateGodown(ctx context.Context, arg CreateGodownParams) (God
 }
 
 const deleteGodown = `-- name: DeleteGodown :execrows
-DELETE FROM godowns
-WHERE id = $1
+DELETE FROM godowns WHERE id = $1
 `
 
 func (q *Queries) DeleteGodown(ctx context.Context, id int32) (int64, error) {
@@ -76,6 +75,24 @@ func (q *Queries) DeleteGodown(ctx context.Context, id int32) (int64, error) {
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const getGodownByID = `-- name: GetGodownByID :one
+SELECT id, created_at, updated_at, name, location
+FROM godowns WHERE id = $1
+`
+
+func (q *Queries) GetGodownByID(ctx context.Context, id int32) (Godown, error) {
+	row := q.db.QueryRow(ctx, getGodownByID, id)
+	var i Godown
+	err := row.Scan(
+		&i.ID,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Name,
+		&i.Location,
+	)
+	return i, err
 }
 
 const listGodowns = `-- name: ListGodowns :many
@@ -112,10 +129,7 @@ func (q *Queries) ListGodowns(ctx context.Context) ([]Godown, error) {
 
 const updateGodown = `-- name: UpdateGodown :one
 UPDATE godowns
-SET
-    name = $2,
-    location = $3,
-    updated_at = NOW()
+SET name = $2, location = $3, updated_at = now()
 WHERE id = $1
 RETURNING id, created_at, updated_at, name, location
 `

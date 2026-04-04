@@ -11,172 +11,440 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const createInventoryMovement = `-- name: CreateInventoryMovement :one
-WITH p AS (
-  SELECT id FROM products WHERE barcode = $1 AND deleted_at IS NULL
-)
-INSERT INTO inventory_movements (
-  product_id, from_godown_id, to_godown_id,
-  movement_type, length_delta,
-  scanned_code, transit_complete, completed_on, completed_by, remarks, created_by
-)
-SELECT
-  p.id, $2, $3,
-  $4, $5,
-  $1, $6, $7, $8, $9, $10
-FROM p
-RETURNING id
+const completeTransfer = `-- name: CompleteTransfer :one
+UPDATE inventory_movements
+SET
+  transit_complete = true,
+  completed_on     = now(),
+  completed_by     = $2
+WHERE id = $1
+  AND movement_type    = 'TRANSFER'
+  AND transit_complete = false
+RETURNING
+  id, roll_id, from_godown_id, to_godown_id,
+  length_delta, scanned_code,
+  transit_complete, completed_on, completed_by, remarks, created_at
 `
 
-type CreateInventoryMovementParams struct {
-	ScannedCode     string             `json:"scanned_code"`
+type CompleteTransferParams struct {
+	ID          int32  `json:"id"`
+	CompletedBy *int32 `json:"completed_by"`
+}
+
+type CompleteTransferRow struct {
+	ID              int32              `json:"id"`
+	RollID          int32              `json:"roll_id"`
 	FromGodownID    *int32             `json:"from_godown_id"`
 	ToGodownID      *int32             `json:"to_godown_id"`
-	MovementType    string             `json:"movement_type"`
 	LengthDelta     pgtype.Numeric     `json:"length_delta"`
+	ScannedCode     string             `json:"scanned_code"`
 	TransitComplete *bool              `json:"transit_complete"`
 	CompletedOn     pgtype.Timestamptz `json:"completed_on"`
 	CompletedBy     *int32             `json:"completed_by"`
 	Remarks         *string            `json:"remarks"`
-	CreatedBy       *int32             `json:"created_by"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
 }
 
-func (q *Queries) CreateInventoryMovement(ctx context.Context, arg CreateInventoryMovementParams) (int32, error) {
-	row := q.db.QueryRow(ctx, createInventoryMovement,
-		arg.ScannedCode,
-		arg.FromGodownID,
-		arg.ToGodownID,
-		arg.MovementType,
-		arg.LengthDelta,
-		arg.TransitComplete,
-		arg.CompletedOn,
-		arg.CompletedBy,
-		arg.Remarks,
-		arg.CreatedBy,
-	)
-	var id int32
-	err := row.Scan(&id)
-	return id, err
-}
-
-const decreaseInventoryByBarcode = `-- name: DecreaseInventoryByBarcode :one
-WITH p AS (
-  SELECT id FROM products WHERE barcode = $1 AND deleted_at IS NULL
-)
-UPDATE godown_inventory gi
-SET
-  stock_length = gi.stock_length - $3,
-  updated_at = now(),
-  updated_by = $4
-FROM p
-WHERE gi.godown_id = $2
-  AND gi.product_id = p.id
-  AND gi.stock_length >= $3
-RETURNING gi.id, gi.created_at, gi.created_by, gi.updated_at, gi.updated_by, gi.godown_id, gi.product_id, gi.stock_length
-`
-
-type DecreaseInventoryByBarcodeParams struct {
-	Barcode     string         `json:"barcode"`
-	GodownID    int32          `json:"godown_id"`
-	StockLength pgtype.Numeric `json:"stock_length"`
-	UpdatedBy   *int32         `json:"updated_by"`
-}
-
-func (q *Queries) DecreaseInventoryByBarcode(ctx context.Context, arg DecreaseInventoryByBarcodeParams) (GodownInventory, error) {
-	row := q.db.QueryRow(ctx, decreaseInventoryByBarcode,
-		arg.Barcode,
-		arg.GodownID,
-		arg.StockLength,
-		arg.UpdatedBy,
-	)
-	var i GodownInventory
+// Step 2: inventory adjusted (decrease from source, increase at destination), movement marked complete
+func (q *Queries) CompleteTransfer(ctx context.Context, arg CompleteTransferParams) (CompleteTransferRow, error) {
+	row := q.db.QueryRow(ctx, completeTransfer, arg.ID, arg.CompletedBy)
+	var i CompleteTransferRow
 	err := row.Scan(
 		&i.ID,
+		&i.RollID,
+		&i.FromGodownID,
+		&i.ToGodownID,
+		&i.LengthDelta,
+		&i.ScannedCode,
+		&i.TransitComplete,
+		&i.CompletedOn,
+		&i.CompletedBy,
+		&i.Remarks,
 		&i.CreatedAt,
-		&i.CreatedBy,
-		&i.UpdatedAt,
-		&i.UpdatedBy,
-		&i.GodownID,
-		&i.ProductID,
-		&i.StockLength,
 	)
 	return i, err
 }
 
-const increaseInventoryByBarcode = `-- name: IncreaseInventoryByBarcode :one
-WITH p AS (
-  SELECT id FROM products WHERE barcode = $1 AND deleted_at IS NULL
+const createMovement = `-- name: CreateMovement :one
+
+INSERT INTO inventory_movements (
+  roll_id, from_godown_id, to_godown_id,
+  movement_type, length_delta,
+  scanned_code, transit_complete, remarks, created_by, completed_on, completed_by
 )
-INSERT INTO godown_inventory (godown_id, product_id, stock_length, created_by, updated_by)
-SELECT $2, p.id, $3, $4, $4 FROM p
-ON CONFLICT (godown_id, product_id)
-DO UPDATE SET
-  stock_length = godown_inventory.stock_length + EXCLUDED.stock_length,
-  updated_at = now(),
-  updated_by = EXCLUDED.updated_by
-RETURNING id, created_at, created_by, updated_at, updated_by, godown_id, product_id, stock_length
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now(), $10)
+RETURNING id, created_at
 `
 
-type IncreaseInventoryByBarcodeParams struct {
-	Barcode     string         `json:"barcode"`
-	GodownID    int32          `json:"godown_id"`
-	StockLength pgtype.Numeric `json:"stock_length"`
-	CreatedBy   *int32         `json:"created_by"`
+type CreateMovementParams struct {
+	RollID          int32          `json:"roll_id"`
+	FromGodownID    *int32         `json:"from_godown_id"`
+	ToGodownID      *int32         `json:"to_godown_id"`
+	MovementType    string         `json:"movement_type"`
+	LengthDelta     pgtype.Numeric `json:"length_delta"`
+	ScannedCode     string         `json:"scanned_code"`
+	TransitComplete *bool          `json:"transit_complete"`
+	Remarks         *string        `json:"remarks"`
+	CreatedBy       *int32         `json:"created_by"`
+	CompletedBy     *int32         `json:"completed_by"`
 }
 
-func (q *Queries) IncreaseInventoryByBarcode(ctx context.Context, arg IncreaseInventoryByBarcodeParams) (GodownInventory, error) {
-	row := q.db.QueryRow(ctx, increaseInventoryByBarcode,
-		arg.Barcode,
-		arg.GodownID,
-		arg.StockLength,
+type CreateMovementRow struct {
+	ID        int32              `json:"id"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// IN / OUT  (single-step)
+// ─────────────────────────────────────────────────────────────────────────────
+func (q *Queries) CreateMovement(ctx context.Context, arg CreateMovementParams) (CreateMovementRow, error) {
+	row := q.db.QueryRow(ctx, createMovement,
+		arg.RollID,
+		arg.FromGodownID,
+		arg.ToGodownID,
+		arg.MovementType,
+		arg.LengthDelta,
+		arg.ScannedCode,
+		arg.TransitComplete,
+		arg.Remarks,
 		arg.CreatedBy,
+		arg.CompletedBy,
 	)
-	var i GodownInventory
+	var i CreateMovementRow
+	err := row.Scan(&i.ID, &i.CreatedAt)
+	return i, err
+}
+
+const decreaseInventory = `-- name: DecreaseInventory :one
+UPDATE godown_inventory
+SET
+  total_length = total_length - $3,
+  updated_at   = now(),
+  updated_by   = $4
+WHERE godown_id = $1
+  AND roll_id   = $2
+  AND total_length >= $3
+RETURNING id, godown_id, roll_id, total_length, updated_at
+`
+
+type DecreaseInventoryParams struct {
+	GodownID    int32          `json:"godown_id"`
+	RollID      int32          `json:"roll_id"`
+	TotalLength pgtype.Numeric `json:"total_length"`
+	UpdatedBy   *int32         `json:"updated_by"`
+}
+
+type DecreaseInventoryRow struct {
+	ID          int32              `json:"id"`
+	GodownID    int32              `json:"godown_id"`
+	RollID      int32              `json:"roll_id"`
+	TotalLength pgtype.Numeric     `json:"total_length"`
+	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+}
+
+// Decreases stock. Returns the updated row.
+// The WHERE total_length >= $3 guard prevents going negative;
+// if the row does not exist or stock is insufficient, ErrNoRows is returned.
+func (q *Queries) DecreaseInventory(ctx context.Context, arg DecreaseInventoryParams) (DecreaseInventoryRow, error) {
+	row := q.db.QueryRow(ctx, decreaseInventory,
+		arg.GodownID,
+		arg.RollID,
+		arg.TotalLength,
+		arg.UpdatedBy,
+	)
+	var i DecreaseInventoryRow
+	err := row.Scan(
+		&i.ID,
+		&i.GodownID,
+		&i.RollID,
+		&i.TotalLength,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getInventorySummary = `-- name: GetInventorySummary :many
+
+SELECT
+  pr.id            AS roll_id,
+  pr.barcode,
+  pr.standard_length,
+  p.min_stock_length,
+  p.id             AS product_id,
+  p.name           AS product_name,
+  p.color_code,
+  COALESCE(SUM(gi.total_length), 0) AS total_length,
+  (COALESCE(SUM(gi.total_length), 0) < p.min_stock_length) AS below_min_stock
+FROM product_rolls pr
+INNER JOIN products p ON p.id = pr.product_id
+LEFT  JOIN godown_inventory gi ON gi.roll_id = pr.id
+WHERE pr.deleted_at IS NULL AND p.deleted_at IS NULL
+GROUP BY pr.id, p.id
+ORDER BY p.name ASC, pr.standard_length ASC
+`
+
+type GetInventorySummaryRow struct {
+	RollID         int32          `json:"roll_id"`
+	Barcode        string         `json:"barcode"`
+	StandardLength pgtype.Numeric `json:"standard_length"`
+	MinStockLength pgtype.Numeric `json:"min_stock_length"`
+	ProductID      int32          `json:"product_id"`
+	ProductName    string         `json:"product_name"`
+	ColorCode      string         `json:"color_code"`
+	TotalLength    interface{}    `json:"total_length"`
+	BelowMinStock  bool           `json:"below_min_stock"`
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Summary / dashboard
+// ─────────────────────────────────────────────────────────────────────────────
+// Total stock per roll variant across ALL godowns
+// Includes below-min-stock flag
+func (q *Queries) GetInventorySummary(ctx context.Context) ([]GetInventorySummaryRow, error) {
+	rows, err := q.db.Query(ctx, getInventorySummary)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetInventorySummaryRow
+	for rows.Next() {
+		var i GetInventorySummaryRow
+		if err := rows.Scan(
+			&i.RollID,
+			&i.Barcode,
+			&i.StandardLength,
+			&i.MinStockLength,
+			&i.ProductID,
+			&i.ProductName,
+			&i.ColorCode,
+			&i.TotalLength,
+			&i.BelowMinStock,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const getMovementByID = `-- name: GetMovementByID :one
+SELECT
+  im.id, im.created_at, im.movement_type,
+  im.roll_id,
+  pr.barcode, pr.standard_length,
+  p.name AS product_name, p.color_code,
+  im.from_godown_id, fg.name AS from_godown_name,
+  im.to_godown_id,   tg.name AS to_godown_name,
+  im.length_delta,
+  im.scanned_code, im.transit_complete,
+  im.completed_on, im.completed_by,
+  im.remarks
+FROM inventory_movements im
+INNER JOIN product_rolls pr ON pr.id = im.roll_id
+INNER JOIN products      p  ON p.id  = pr.product_id
+LEFT  JOIN godowns       fg ON fg.id = im.from_godown_id
+LEFT  JOIN godowns       tg ON tg.id = im.to_godown_id
+WHERE im.id = $1
+`
+
+type GetMovementByIDRow struct {
+	ID              int32              `json:"id"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	MovementType    string             `json:"movement_type"`
+	RollID          int32              `json:"roll_id"`
+	Barcode         string             `json:"barcode"`
+	StandardLength  pgtype.Numeric     `json:"standard_length"`
+	ProductName     string             `json:"product_name"`
+	ColorCode       string             `json:"color_code"`
+	FromGodownID    *int32             `json:"from_godown_id"`
+	FromGodownName  *string            `json:"from_godown_name"`
+	ToGodownID      *int32             `json:"to_godown_id"`
+	ToGodownName    *string            `json:"to_godown_name"`
+	LengthDelta     pgtype.Numeric     `json:"length_delta"`
+	ScannedCode     string             `json:"scanned_code"`
+	TransitComplete *bool              `json:"transit_complete"`
+	CompletedOn     pgtype.Timestamptz `json:"completed_on"`
+	CompletedBy     *int32             `json:"completed_by"`
+	Remarks         *string            `json:"remarks"`
+}
+
+func (q *Queries) GetMovementByID(ctx context.Context, id int32) (GetMovementByIDRow, error) {
+	row := q.db.QueryRow(ctx, getMovementByID, id)
+	var i GetMovementByIDRow
 	err := row.Scan(
 		&i.ID,
 		&i.CreatedAt,
-		&i.CreatedBy,
-		&i.UpdatedAt,
-		&i.UpdatedBy,
+		&i.MovementType,
+		&i.RollID,
+		&i.Barcode,
+		&i.StandardLength,
+		&i.ProductName,
+		&i.ColorCode,
+		&i.FromGodownID,
+		&i.FromGodownName,
+		&i.ToGodownID,
+		&i.ToGodownName,
+		&i.LengthDelta,
+		&i.ScannedCode,
+		&i.TransitComplete,
+		&i.CompletedOn,
+		&i.CompletedBy,
+		&i.Remarks,
+	)
+	return i, err
+}
+
+const increaseInventory = `-- name: IncreaseInventory :one
+
+INSERT INTO godown_inventory (godown_id, roll_id, total_length, created_by, updated_by)
+VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (godown_id, roll_id)
+DO UPDATE SET
+  total_length = godown_inventory.total_length + EXCLUDED.total_length,
+  updated_at   = now(),
+  updated_by   = EXCLUDED.updated_by
+RETURNING id, godown_id, roll_id, total_length, updated_at
+`
+
+type IncreaseInventoryParams struct {
+	GodownID    int32          `json:"godown_id"`
+	RollID      int32          `json:"roll_id"`
+	TotalLength pgtype.Numeric `json:"total_length"`
+	CreatedBy   *int32         `json:"created_by"`
+	UpdatedBy   *int32         `json:"updated_by"`
+}
+
+type IncreaseInventoryRow struct {
+	ID          int32              `json:"id"`
+	GodownID    int32              `json:"godown_id"`
+	RollID      int32              `json:"roll_id"`
+	TotalLength pgtype.Numeric     `json:"total_length"`
+	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Stock adjustment helpers
+// ─────────────────────────────────────────────────────────────────────────────
+// Upserts a godown_inventory row for the given (godown, roll).
+// total_length are ADDED to whatever is already there.
+func (q *Queries) IncreaseInventory(ctx context.Context, arg IncreaseInventoryParams) (IncreaseInventoryRow, error) {
+	row := q.db.QueryRow(ctx, increaseInventory,
+		arg.GodownID,
+		arg.RollID,
+		arg.TotalLength,
+		arg.CreatedBy,
+		arg.UpdatedBy,
+	)
+	var i IncreaseInventoryRow
+	err := row.Scan(
+		&i.ID,
 		&i.GodownID,
-		&i.ProductID,
-		&i.StockLength,
+		&i.RollID,
+		&i.TotalLength,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const initiateTransfer = `-- name: InitiateTransfer :one
+
+INSERT INTO inventory_movements (
+  roll_id, from_godown_id, to_godown_id,
+  movement_type, length_delta,
+  scanned_code, transit_complete, remarks, created_by
+)
+VALUES ($1, $2, $3, 'TRANSFER', $4, $5, false, $6, $7)
+RETURNING id, created_at, roll_id, from_godown_id, to_godown_id, length_delta, transit_complete
+`
+
+type InitiateTransferParams struct {
+	RollID       int32          `json:"roll_id"`
+	FromGodownID *int32         `json:"from_godown_id"`
+	ToGodownID   *int32         `json:"to_godown_id"`
+	LengthDelta  pgtype.Numeric `json:"length_delta"`
+	ScannedCode  string         `json:"scanned_code"`
+	Remarks      *string        `json:"remarks"`
+	CreatedBy    *int32         `json:"created_by"`
+}
+
+type InitiateTransferRow struct {
+	ID              int32              `json:"id"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	RollID          int32              `json:"roll_id"`
+	FromGodownID    *int32             `json:"from_godown_id"`
+	ToGodownID      *int32             `json:"to_godown_id"`
+	LengthDelta     pgtype.Numeric     `json:"length_delta"`
+	TransitComplete *bool              `json:"transit_complete"`
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// TRANSFER — two-step
+// ─────────────────────────────────────────────────────────────────────────────
+// Step 1: movement created with transit_complete=false; inventory unchanged until completion
+func (q *Queries) InitiateTransfer(ctx context.Context, arg InitiateTransferParams) (InitiateTransferRow, error) {
+	row := q.db.QueryRow(ctx, initiateTransfer,
+		arg.RollID,
+		arg.FromGodownID,
+		arg.ToGodownID,
+		arg.LengthDelta,
+		arg.ScannedCode,
+		arg.Remarks,
+		arg.CreatedBy,
+	)
+	var i InitiateTransferRow
+	err := row.Scan(
+		&i.ID,
+		&i.CreatedAt,
+		&i.RollID,
+		&i.FromGodownID,
+		&i.ToGodownID,
+		&i.LengthDelta,
+		&i.TransitComplete,
 	)
 	return i, err
 }
 
 const listGodownInventory = `-- name: ListGodownInventory :many
+
 SELECT
-    gi.id,
-    gi.godown_id,
-    g.name AS godown_name,
-    gi.product_id,
-    p.name AS product_name,
-    p.color_code,
-    p.standard_length,
-    p.barcode,
-    gi.stock_length,
-    gi.updated_at
+  gi.id,
+  gi.godown_id,  g.name  AS godown_name, g.location AS godown_location,
+  gi.roll_id,    pr.barcode, pr.standard_length,
+  p.id AS product_id, p.name AS product_name, p.color_code,
+ gi.total_length,
+  gi.updated_at
 FROM godown_inventory gi
-INNER JOIN godowns g ON g.id = gi.godown_id
-INNER JOIN products p ON p.id = gi.product_id
+INNER JOIN godowns       g  ON g.id  = gi.godown_id
+INNER JOIN product_rolls pr ON pr.id = gi.roll_id
+INNER JOIN products      p  ON p.id  = pr.product_id
 WHERE gi.godown_id = $1
-ORDER BY gi.updated_at DESC
+  AND pr.deleted_at IS NULL
+  AND p.deleted_at  IS NULL
+ORDER BY p.name ASC, pr.standard_length ASC
 `
 
 type ListGodownInventoryRow struct {
 	ID             int32              `json:"id"`
 	GodownID       int32              `json:"godown_id"`
 	GodownName     string             `json:"godown_name"`
+	GodownLocation *string            `json:"godown_location"`
+	RollID         int32              `json:"roll_id"`
+	Barcode        string             `json:"barcode"`
+	StandardLength pgtype.Numeric     `json:"standard_length"`
 	ProductID      int32              `json:"product_id"`
 	ProductName    string             `json:"product_name"`
 	ColorCode      string             `json:"color_code"`
-	StandardLength pgtype.Numeric     `json:"standard_length"`
-	Barcode        string             `json:"barcode"`
-	StockLength    pgtype.Numeric     `json:"stock_length"`
+	TotalLength    pgtype.Numeric     `json:"total_length"`
 	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Godown inventory views
+// ─────────────────────────────────────────────────────────────────────────────
+// All roll variants currently stocked in a given godown
 func (q *Queries) ListGodownInventory(ctx context.Context, godownID int32) ([]ListGodownInventoryRow, error) {
 	rows, err := q.db.Query(ctx, listGodownInventory, godownID)
 	if err != nil {
@@ -190,12 +458,14 @@ func (q *Queries) ListGodownInventory(ctx context.Context, godownID int32) ([]Li
 			&i.ID,
 			&i.GodownID,
 			&i.GodownName,
+			&i.GodownLocation,
+			&i.RollID,
+			&i.Barcode,
+			&i.StandardLength,
 			&i.ProductID,
 			&i.ProductName,
 			&i.ColorCode,
-			&i.StandardLength,
-			&i.Barcode,
-			&i.StockLength,
+			&i.TotalLength,
 			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
@@ -208,57 +478,216 @@ func (q *Queries) ListGodownInventory(ctx context.Context, godownID int32) ([]Li
 	return items, nil
 }
 
-const listProductInventory = `-- name: ListProductInventory :many
+const listInTransit = `-- name: ListInTransit :many
+
 SELECT
-    gi.id,
-    gi.godown_id,
-    g.name AS godown_name,
-    gi.product_id,
-    p.name AS product_name,
-    p.color_code,
-    p.standard_length,
-    p.barcode,
-    gi.stock_length,
-    gi.updated_at
-FROM godown_inventory gi
-INNER JOIN godowns g ON g.id = gi.godown_id 
-INNER JOIN products p ON p.id = gi.product_id
-WHERE gi.product_id = $1
-ORDER BY gi.updated_at DESC
+  im.id, im.created_at,
+  im.roll_id,
+  pr.barcode, pr.standard_length,
+  p.name AS product_name, p.color_code,
+  im.from_godown_id, fg.name AS from_godown_name,
+  im.to_godown_id,   tg.name AS to_godown_name,
+  im.length_delta,
+  im.remarks, im.created_by
+FROM inventory_movements im
+INNER JOIN product_rolls pr ON pr.id = im.roll_id
+INNER JOIN products      p  ON p.id  = pr.product_id
+INNER JOIN godowns       fg ON fg.id = im.from_godown_id
+LEFT  JOIN godowns       tg ON tg.id = im.to_godown_id
+WHERE im.movement_type    = 'TRANSFER'
+  AND im.transit_complete = false
+ORDER BY im.created_at DESC
 `
 
-type ListProductInventoryRow struct {
+type ListInTransitRow struct {
 	ID             int32              `json:"id"`
-	GodownID       int32              `json:"godown_id"`
-	GodownName     string             `json:"godown_name"`
-	ProductID      int32              `json:"product_id"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	RollID         int32              `json:"roll_id"`
+	Barcode        string             `json:"barcode"`
+	StandardLength pgtype.Numeric     `json:"standard_length"`
 	ProductName    string             `json:"product_name"`
 	ColorCode      string             `json:"color_code"`
-	StandardLength pgtype.Numeric     `json:"standard_length"`
-	Barcode        string             `json:"barcode"`
-	StockLength    pgtype.Numeric     `json:"stock_length"`
-	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+	FromGodownID   *int32             `json:"from_godown_id"`
+	FromGodownName string             `json:"from_godown_name"`
+	ToGodownID     *int32             `json:"to_godown_id"`
+	ToGodownName   *string            `json:"to_godown_name"`
+	LengthDelta    pgtype.Numeric     `json:"length_delta"`
+	Remarks        *string            `json:"remarks"`
+	CreatedBy      *int32             `json:"created_by"`
 }
 
-func (q *Queries) ListProductInventory(ctx context.Context, productID int32) ([]ListProductInventoryRow, error) {
-	rows, err := q.db.Query(ctx, listProductInventory, productID)
+// ─────────────────────────────────────────────────────────────────────────────
+// In-transit view
+// ─────────────────────────────────────────────────────────────────────────────
+func (q *Queries) ListInTransit(ctx context.Context) ([]ListInTransitRow, error) {
+	rows, err := q.db.Query(ctx, listInTransit)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListProductInventoryRow
+	var items []ListInTransitRow
 	for rows.Next() {
-		var i ListProductInventoryRow
+		var i ListInTransitRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.CreatedAt,
+			&i.RollID,
+			&i.Barcode,
+			&i.StandardLength,
+			&i.ProductName,
+			&i.ColorCode,
+			&i.FromGodownID,
+			&i.FromGodownName,
+			&i.ToGodownID,
+			&i.ToGodownName,
+			&i.LengthDelta,
+			&i.Remarks,
+			&i.CreatedBy,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listInTransitByGodownIds = `-- name: ListInTransitByGodownIds :many
+SELECT
+  im.id, im.created_at,
+  im.roll_id,
+  pr.barcode, pr.standard_length,
+  p.name AS product_name, p.color_code,
+  im.from_godown_id, fg.name AS from_godown_name,
+  im.to_godown_id,   tg.name AS to_godown_name,
+  im.length_delta,
+  im.remarks, im.created_by
+FROM inventory_movements im
+INNER JOIN product_rolls pr ON pr.id = im.roll_id
+INNER JOIN products      p  ON p.id  = pr.product_id
+INNER JOIN godowns       fg ON fg.id = im.from_godown_id
+LEFT  JOIN godowns       tg ON tg.id = im.to_godown_id
+WHERE im.movement_type    = 'TRANSFER'
+  AND im.transit_complete = false
+  AND ($1::int IS NULL OR im.from_godown_id = $1)
+  AND ($2::int   IS NULL OR im.to_godown_id   = $2)
+ORDER BY im.created_at DESC
+`
+
+type ListInTransitByGodownIdsParams struct {
+	FromGodownID *int32 `json:"from_godown_id"`
+	ToGodownID   *int32 `json:"to_godown_id"`
+}
+
+type ListInTransitByGodownIdsRow struct {
+	ID             int32              `json:"id"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	RollID         int32              `json:"roll_id"`
+	Barcode        string             `json:"barcode"`
+	StandardLength pgtype.Numeric     `json:"standard_length"`
+	ProductName    string             `json:"product_name"`
+	ColorCode      string             `json:"color_code"`
+	FromGodownID   *int32             `json:"from_godown_id"`
+	FromGodownName string             `json:"from_godown_name"`
+	ToGodownID     *int32             `json:"to_godown_id"`
+	ToGodownName   *string            `json:"to_godown_name"`
+	LengthDelta    pgtype.Numeric     `json:"length_delta"`
+	Remarks        *string            `json:"remarks"`
+	CreatedBy      *int32             `json:"created_by"`
+}
+
+func (q *Queries) ListInTransitByGodownIds(ctx context.Context, arg ListInTransitByGodownIdsParams) ([]ListInTransitByGodownIdsRow, error) {
+	rows, err := q.db.Query(ctx, listInTransitByGodownIds, arg.FromGodownID, arg.ToGodownID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListInTransitByGodownIdsRow
+	for rows.Next() {
+		var i ListInTransitByGodownIdsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.CreatedAt,
+			&i.RollID,
+			&i.Barcode,
+			&i.StandardLength,
+			&i.ProductName,
+			&i.ColorCode,
+			&i.FromGodownID,
+			&i.FromGodownName,
+			&i.ToGodownID,
+			&i.ToGodownName,
+			&i.LengthDelta,
+			&i.Remarks,
+			&i.CreatedBy,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listInventoryByProduct = `-- name: ListInventoryByProduct :many
+SELECT
+  gi.id,
+  gi.godown_id,  g.name  AS godown_name, g.location AS godown_location,
+  gi.roll_id,    pr.barcode, pr.standard_length,
+  p.id AS product_id, p.name AS product_name, p.color_code,
+  gi.total_length,
+  gi.updated_at
+FROM godown_inventory gi
+INNER JOIN godowns       g  ON g.id  = gi.godown_id
+INNER JOIN product_rolls pr ON pr.id = gi.roll_id
+INNER JOIN products      p  ON p.id  = pr.product_id
+WHERE pr.product_id = $1
+  AND pr.deleted_at IS NULL
+  AND p.deleted_at  IS NULL
+ORDER BY g.name ASC, pr.standard_length ASC
+`
+
+type ListInventoryByProductRow struct {
+	ID             int32              `json:"id"`
+	GodownID       int32              `json:"godown_id"`
+	GodownName     string             `json:"godown_name"`
+	GodownLocation *string            `json:"godown_location"`
+	RollID         int32              `json:"roll_id"`
+	Barcode        string             `json:"barcode"`
+	StandardLength pgtype.Numeric     `json:"standard_length"`
+	ProductID      int32              `json:"product_id"`
+	ProductName    string             `json:"product_name"`
+	ColorCode      string             `json:"color_code"`
+	TotalLength    pgtype.Numeric     `json:"total_length"`
+	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+}
+
+// All roll variants of a product across all godowns
+func (q *Queries) ListInventoryByProduct(ctx context.Context, productID int32) ([]ListInventoryByProductRow, error) {
+	rows, err := q.db.Query(ctx, listInventoryByProduct, productID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListInventoryByProductRow
+	for rows.Next() {
+		var i ListInventoryByProductRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.GodownID,
 			&i.GodownName,
+			&i.GodownLocation,
+			&i.RollID,
+			&i.Barcode,
+			&i.StandardLength,
 			&i.ProductID,
 			&i.ProductName,
 			&i.ColorCode,
-			&i.StandardLength,
-			&i.Barcode,
-			&i.StockLength,
+			&i.TotalLength,
 			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
@@ -271,58 +700,255 @@ func (q *Queries) ListProductInventory(ctx context.Context, productID int32) ([]
 	return items, nil
 }
 
-const listProductInventoryByProductName = `-- name: ListProductInventoryByProductName :many
+const listInventoryByRollBarcode = `-- name: ListInventoryByRollBarcode :many
 SELECT
-    gi.id,
-    gi.godown_id,
-    g.name AS godown_name,
-    gi.product_id,
-    p.name AS product_name,
-    p.color_code,
-    p.standard_length,
-    p.barcode,
-    gi.stock_length,
-    gi.updated_at
+  gi.id,
+  gi.godown_id,  g.name  AS godown_name, g.location AS godown_location,
+  gi.roll_id,    pr.barcode, pr.standard_length,
+  p.id AS product_id, p.name AS product_name, p.color_code,
+  gi.total_length,
+  gi.updated_at
 FROM godown_inventory gi
-INNER JOIN godowns g ON g.id = gi.godown_id 
-INNER JOIN products p ON p.id = gi.product_id
-WHERE gi.product_id IN (SELECT id FROM products pr WHERE pr.name = $1 AND pr.deleted_at IS NULL)
-ORDER BY gi.updated_at DESC
+INNER JOIN godowns       g  ON g.id  = gi.godown_id
+INNER JOIN product_rolls pr ON pr.id = gi.roll_id
+INNER JOIN products      p  ON p.id  = pr.product_id
+WHERE pr.barcode = $1
+  AND pr.deleted_at IS NULL
+  AND p.deleted_at  IS NULL
+ORDER BY g.name ASC
 `
 
-type ListProductInventoryByProductNameRow struct {
+type ListInventoryByRollBarcodeRow struct {
 	ID             int32              `json:"id"`
 	GodownID       int32              `json:"godown_id"`
 	GodownName     string             `json:"godown_name"`
+	GodownLocation *string            `json:"godown_location"`
+	RollID         int32              `json:"roll_id"`
+	Barcode        string             `json:"barcode"`
+	StandardLength pgtype.Numeric     `json:"standard_length"`
 	ProductID      int32              `json:"product_id"`
 	ProductName    string             `json:"product_name"`
 	ColorCode      string             `json:"color_code"`
-	StandardLength pgtype.Numeric     `json:"standard_length"`
-	Barcode        string             `json:"barcode"`
-	StockLength    pgtype.Numeric     `json:"stock_length"`
+	TotalLength    pgtype.Numeric     `json:"total_length"`
 	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
 }
 
-func (q *Queries) ListProductInventoryByProductName(ctx context.Context, name string) ([]ListProductInventoryByProductNameRow, error) {
-	rows, err := q.db.Query(ctx, listProductInventoryByProductName, name)
+// Which godowns hold a specific roll variant, and how much
+func (q *Queries) ListInventoryByRollBarcode(ctx context.Context, barcode string) ([]ListInventoryByRollBarcodeRow, error) {
+	rows, err := q.db.Query(ctx, listInventoryByRollBarcode, barcode)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListProductInventoryByProductNameRow
+	var items []ListInventoryByRollBarcodeRow
 	for rows.Next() {
-		var i ListProductInventoryByProductNameRow
+		var i ListInventoryByRollBarcodeRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.GodownID,
 			&i.GodownName,
+			&i.GodownLocation,
+			&i.RollID,
+			&i.Barcode,
+			&i.StandardLength,
 			&i.ProductID,
 			&i.ProductName,
 			&i.ColorCode,
-			&i.StandardLength,
-			&i.Barcode,
-			&i.StockLength,
+			&i.TotalLength,
 			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listInventoryByRollId = `-- name: ListInventoryByRollId :many
+SELECT
+  gi.id,
+  gi.godown_id,  g.name  AS godown_name, g.location AS godown_location,
+  gi.roll_id,    pr.barcode, pr.standard_length,
+  p.id AS product_id, p.name AS product_name, p.color_code,
+  gi.total_length,
+  gi.updated_at
+FROM godown_inventory gi
+INNER JOIN godowns       g  ON g.id  = gi.godown_id
+INNER JOIN product_rolls pr ON pr.id = gi.roll_id
+INNER JOIN products      p  ON p.id  = pr.product_id
+WHERE gi.roll_id = $1
+  AND pr.deleted_at IS NULL
+  AND p.deleted_at  IS NULL
+ORDER BY g.name ASC
+`
+
+type ListInventoryByRollIdRow struct {
+	ID             int32              `json:"id"`
+	GodownID       int32              `json:"godown_id"`
+	GodownName     string             `json:"godown_name"`
+	GodownLocation *string            `json:"godown_location"`
+	RollID         int32              `json:"roll_id"`
+	Barcode        string             `json:"barcode"`
+	StandardLength pgtype.Numeric     `json:"standard_length"`
+	ProductID      int32              `json:"product_id"`
+	ProductName    string             `json:"product_name"`
+	ColorCode      string             `json:"color_code"`
+	TotalLength    pgtype.Numeric     `json:"total_length"`
+	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+}
+
+// Which godowns hold a specific roll variant, and how much
+func (q *Queries) ListInventoryByRollId(ctx context.Context, rollID int32) ([]ListInventoryByRollIdRow, error) {
+	rows, err := q.db.Query(ctx, listInventoryByRollId, rollID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListInventoryByRollIdRow
+	for rows.Next() {
+		var i ListInventoryByRollIdRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.GodownID,
+			&i.GodownName,
+			&i.GodownLocation,
+			&i.RollID,
+			&i.Barcode,
+			&i.StandardLength,
+			&i.ProductID,
+			&i.ProductName,
+			&i.ColorCode,
+			&i.TotalLength,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listMovementHistory = `-- name: ListMovementHistory :many
+
+SELECT
+  im.id, im.created_at, im.movement_type,
+  im.roll_id,
+  pr.barcode, pr.standard_length,
+  p.id AS product_id, p.name AS product_name, p.color_code,
+  im.from_godown_id, fg.name AS from_godown_name, fg.location AS from_godown_location,
+  im.to_godown_id,   tg.name AS to_godown_name, tg.location AS to_godown_location,
+  im.length_delta,
+  im.scanned_code, im.transit_complete,
+  im.completed_on, im.remarks,
+  u.name AS created_by_name,
+  uc.name AS completed_by_name,
+  COUNT(*) OVER() AS total_count
+FROM inventory_movements im
+INNER JOIN product_rolls pr ON pr.id = im.roll_id
+INNER JOIN products      p  ON p.id  = pr.product_id
+LEFT  JOIN godowns       fg ON fg.id = im.from_godown_id
+LEFT  JOIN godowns       tg ON tg.id = im.to_godown_id
+LEFT JOIN users         u  ON u.id  = im.created_by
+LEFT JOIN users         uc ON uc.id = im.completed_by
+WHERE
+  ($1::varchar    IS NULL OR $1 = '' OR pr.barcode       = $1)
+  AND ($2::integer    IS NULL OR $2 = 0 OR p.id             = $2)
+  AND ($3::integer    IS NULL OR $3 = 0 OR im.from_godown_id = $3 OR im.to_godown_id = $3)
+  AND ($4::varchar    IS NULL OR $4 = '' OR im.movement_type  = $4)
+  AND ($5::timestamptz IS NULL OR im.created_at   >= $5)
+  AND ($6::timestamptz IS NULL OR im.created_at   <= $6)
+ORDER BY im.created_at DESC
+LIMIT $7 OFFSET $8
+`
+
+type ListMovementHistoryParams struct {
+	Column1 string             `json:"column_1"`
+	Column2 int32              `json:"column_2"`
+	Column3 int32              `json:"column_3"`
+	Column4 string             `json:"column_4"`
+	Column5 pgtype.Timestamptz `json:"column_5"`
+	Column6 pgtype.Timestamptz `json:"column_6"`
+	Limit   int32              `json:"limit"`
+	Offset  int32              `json:"offset"`
+}
+
+type ListMovementHistoryRow struct {
+	ID                 int32              `json:"id"`
+	CreatedAt          pgtype.Timestamptz `json:"created_at"`
+	MovementType       string             `json:"movement_type"`
+	RollID             int32              `json:"roll_id"`
+	Barcode            string             `json:"barcode"`
+	StandardLength     pgtype.Numeric     `json:"standard_length"`
+	ProductID          int32              `json:"product_id"`
+	ProductName        string             `json:"product_name"`
+	ColorCode          string             `json:"color_code"`
+	FromGodownID       *int32             `json:"from_godown_id"`
+	FromGodownName     *string            `json:"from_godown_name"`
+	FromGodownLocation *string            `json:"from_godown_location"`
+	ToGodownID         *int32             `json:"to_godown_id"`
+	ToGodownName       *string            `json:"to_godown_name"`
+	ToGodownLocation   *string            `json:"to_godown_location"`
+	LengthDelta        pgtype.Numeric     `json:"length_delta"`
+	ScannedCode        string             `json:"scanned_code"`
+	TransitComplete    *bool              `json:"transit_complete"`
+	CompletedOn        pgtype.Timestamptz `json:"completed_on"`
+	Remarks            *string            `json:"remarks"`
+	CreatedByName      *string            `json:"created_by_name"`
+	CompletedByName    *string            `json:"completed_by_name"`
+	TotalCount         int64              `json:"total_count"`
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Movement history  (filterable, paginated)
+// ─────────────────────────────────────────────────────────────────────────────
+func (q *Queries) ListMovementHistory(ctx context.Context, arg ListMovementHistoryParams) ([]ListMovementHistoryRow, error) {
+	rows, err := q.db.Query(ctx, listMovementHistory,
+		arg.Column1,
+		arg.Column2,
+		arg.Column3,
+		arg.Column4,
+		arg.Column5,
+		arg.Column6,
+		arg.Limit,
+		arg.Offset,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListMovementHistoryRow
+	for rows.Next() {
+		var i ListMovementHistoryRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.CreatedAt,
+			&i.MovementType,
+			&i.RollID,
+			&i.Barcode,
+			&i.StandardLength,
+			&i.ProductID,
+			&i.ProductName,
+			&i.ColorCode,
+			&i.FromGodownID,
+			&i.FromGodownName,
+			&i.FromGodownLocation,
+			&i.ToGodownID,
+			&i.ToGodownName,
+			&i.ToGodownLocation,
+			&i.LengthDelta,
+			&i.ScannedCode,
+			&i.TransitComplete,
+			&i.CompletedOn,
+			&i.Remarks,
+			&i.CreatedByName,
+			&i.CompletedByName,
+			&i.TotalCount,
 		); err != nil {
 			return nil, err
 		}

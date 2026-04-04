@@ -1,68 +1,162 @@
--- name: UpsertProductSKU :one
-INSERT INTO products (
-  name, description, category, price,
-  color_code, barcode, standard_length,
-  min_stock_length,
-  created_by, updated_by
-)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9)
-ON CONFLICT (name, color_code, standard_length)
-WHERE deleted_at IS NULL
-DO UPDATE SET
-  description = COALESCE(EXCLUDED.description, products.description),
-  category    = COALESCE(EXCLUDED.category, products.category),
-  price       = COALESCE(EXCLUDED.price, products.price),
-  barcode     = COALESCE(products.barcode, EXCLUDED.barcode),
-  min_stock_length = COALESCE(EXCLUDED.min_stock_length, products.min_stock_length),
-  updated_at = now(),
-  updated_by = EXCLUDED.updated_by
-RETURNING *;
+-- name: CreateProduct :one
+INSERT INTO products (name, color_code, description, image, min_stock_length, remark, created_by, updated_by)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+RETURNING id, created_at, updated_at, name, color_code, description, image, min_stock_length, remark;
 
 -- name: GetProductByID :one
-SELECT id, created_at, created_by, updated_at, updated_by, barcode, name, description, category, price, color_code, standard_length, min_stock_length
+SELECT id, created_at, updated_at, name, color_code, description, image, min_stock_length, remark, status
 FROM products
 WHERE id = $1 AND deleted_at IS NULL;
 
--- name: GetProductsByName :many
-SELECT id, created_at, created_by, updated_at, updated_by, barcode, name, description, category, price, color_code, standard_length, min_stock_length
+-- name: ListOtherVariantsByName :many
+-- Returns products with same name but different color, excluding the current product.
+SELECT id, created_at, updated_at, name, color_code, description, image, min_stock_length, remark, status
 FROM products
-WHERE name = $1 AND deleted_at IS NULL
-ORDER BY id DESC;
+WHERE deleted_at IS NULL
+  AND name = sqlc.arg(name)
+  AND id <> sqlc.arg(current_id)
+  AND color_code <> sqlc.arg(color_code)
+ORDER BY color_code ASC;
 
 -- name: ListProducts :many
-SELECT id, created_at, created_by, updated_at, updated_by, name, description, category, price, color_code, standard_length, min_stock_length, barcode,
-       COUNT(*) OVER() AS total_products
+SELECT
+  id, created_at, updated_at, name, color_code,
+  description, image, min_stock_length, remark, status,
+  COUNT(*) OVER() AS total_count
 FROM products
 WHERE deleted_at IS NULL
 ORDER BY id DESC
 LIMIT $1 OFFSET $2;
 
+-- name: SearchProducts :many
+-- partial ILIKE search on name, exact on color_code (pass NULL/empty to skip either filter)
+SELECT
+  id, created_at, updated_at, name, color_code,
+  description, image, min_stock_length, remark, status,
+  COUNT(*) OVER() AS total_count
+FROM products
+WHERE deleted_at IS NULL
+  AND ($1::varchar IS NULL OR $1 = '' OR name ILIKE '%' || $1 || '%')
+  AND ($2::varchar IS NULL OR $2 = '' OR color_code = $2)
+ORDER BY name ASC
+LIMIT $3 OFFSET $4;
+
 -- name: UpdateProduct :one
 UPDATE products
 SET
-    name = $2,
-    description = $3,
-    category = $4,
-    price = $5,
-    color_code = $6,
-    standard_length = $7,
-    min_stock_length = $8,
-    updated_at = NOW(),
-    updated_by = $9
+  name          = $2,
+  color_code    = $3,
+  description   = $4,
+  image         = $5,
+  min_stock_length = $6,
+  remark        = $7,
+  status        = $8,
+  updated_at    = now(),
+  updated_by    = $9
 WHERE id = $1 AND deleted_at IS NULL
-RETURNING id, created_at, created_by, updated_at, updated_by, name, description, category, price, color_code, standard_length, min_stock_length;
+RETURNING id, created_at, updated_at, name, color_code, description, image, min_stock_length, remark, status;
 
--- name: DeleteProduct :exec
+-- name: UpdateProductStatus :one
 UPDATE products
 SET
-    deleted_at = NOW(),
-    deleted_by = $2,
-    updated_at = NOW(),
-    updated_by = $2
+  status        = $2,
+  updated_at    = now(),
+  updated_by    = $3
+WHERE id = $1 AND deleted_at IS NULL
+RETURNING id, created_at, updated_at, name, color_code, description, image, min_stock_length, remark, status;
+
+-- name: SoftDeleteProduct :exec
+UPDATE products
+SET deleted_at = now(), deleted_by = $2
 WHERE id = $1 AND deleted_at IS NULL;
 
--- name: GetDistinctProducts :many
-SELECT DISTINCT name, color_code, standard_length
+-- name: GetProductWithRolls :one
+-- Returns the product row; rolls fetched separately via ListRollsByProduct
+SELECT id, created_at, updated_at, name, color_code, description, image, min_stock_length, remark, status
 FROM products
-WHERE deleted_at IS NULL
-LIMIT $1 OFFSET $2;
+WHERE id = $1 AND deleted_at IS NULL;
+
+-- name: GetProductsName :many
+SELECT id, name, color_code
+FROM products
+WHERE deleted_at IS NULL;
+
+-- name: GetProductImage :one
+SELECT image
+FROM products
+WHERE id = $1 AND deleted_at IS NULL;
+
+-- ============================ Rolls ============================
+
+-- name: AddProductRoll :one
+INSERT INTO product_rolls (product_id, standard_length, price, barcode, created_by, updated_by)
+VALUES ($1, $2, $3, $4, $5, $6)
+RETURNING id, created_at, updated_at, product_id, standard_length, price,barcode;
+
+-- name: GetRollByID :one
+SELECT
+  pr.id, pr.created_at, pr.updated_at,
+  pr.product_id, pr.standard_length, pr.price, pr.barcode,
+  p.name AS product_name, p.color_code, p.description
+FROM product_rolls pr
+INNER JOIN products p ON p.id = pr.product_id
+WHERE pr.id = $1 AND pr.deleted_at IS NULL AND p.deleted_at IS NULL;
+
+-- name: GetRollByBarcode :one
+SELECT
+  pr.id, pr.created_at, pr.updated_at,
+  pr.product_id, pr.standard_length, pr.price, pr.barcode,
+  p.name AS product_name, p.color_code, p.description
+FROM product_rolls pr
+INNER JOIN products p ON p.id = pr.product_id
+WHERE pr.barcode = $1 AND pr.deleted_at IS NULL AND p.deleted_at IS NULL;
+
+-- name: GetRollDetailsByBarcode :one
+SELECT
+  pr.id, pr.standard_length, pr.barcode,
+  p.name AS product_name, p.color_code,  p.image,
+  COALESCE(SUM(gi.total_length), 0) AS total_length
+FROM product_rolls pr
+INNER JOIN products p ON p.id = pr.product_id
+LEFT JOIN godown_inventory gi ON gi.roll_id = pr.id
+WHERE pr.barcode = $1 AND pr.deleted_at IS NULL AND p.deleted_at IS NULL
+GROUP BY pr.id, p.id;
+
+-- name: ListRollsByProduct :many
+SELECT
+  pr.id, pr.created_at, pr.updated_at,
+  pr.product_id, pr.standard_length, pr.price, pr.barcode,
+  p.name AS product_name, p.color_code
+FROM product_rolls pr
+INNER JOIN products p ON p.id = pr.product_id
+WHERE pr.product_id = $1 AND pr.deleted_at IS NULL
+ORDER BY pr.standard_length ASC;
+
+-- name: ListRolls :many
+-- Full paginated roll list with parent product info
+SELECT
+  pr.id, pr.created_at, pr.updated_at,
+  pr.product_id, pr.standard_length, pr.price, pr.barcode,
+  p.name AS product_name, p.color_code,
+  COUNT(*) OVER() AS total_count
+FROM product_rolls pr
+INNER JOIN products p ON p.id = pr.product_id
+WHERE pr.deleted_at IS NULL AND p.deleted_at IS NULL
+  AND ($1::varchar IS NULL OR p.name ILIKE '%' || $1 || '%')
+ORDER BY p.name ASC, pr.standard_length ASC
+LIMIT $2 OFFSET $3;
+
+-- name: UpdateRoll :one
+UPDATE product_rolls
+SET
+  standard_length = $2,
+  price           = $3,
+  updated_at      = now(),
+  updated_by      = $4
+WHERE id = $1 AND deleted_at IS NULL
+RETURNING id, created_at, updated_at, product_id, standard_length, price, barcode;
+
+-- name: SoftDeleteRoll :exec
+UPDATE product_rolls
+SET deleted_at = now(), deleted_by = $2, updated_at = now(), updated_by = $2
+WHERE id = $1 AND deleted_at IS NULL;

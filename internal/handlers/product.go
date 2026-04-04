@@ -1,217 +1,68 @@
 package handlers
 
 import (
-	"crypto/sha1"
-	"encoding/hex"
 	"errors"
-	"fmt"
+	"gk-decor/internal"
+	"gk-decor/internal/middleware"
 	"gk-decor/internal/store"
-	"math/big"
 	"net/http"
-	"strconv"
-	"strings"
-	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-type addProductReq struct {
-	Name        string          `json:"name" binding:"required"`
-	Description *string         `json:"description"`
-	Category    *string         `json:"category"`
-	Price       *pgtype.Numeric `json:"price"`
-	ColorCode   string          `json:"colorCode" binding:"required"`
-	Length      pgtype.Numeric  `json:"length" binding:"required"`
-	MinStock    *pgtype.Numeric `json:"minStock"`
-	GodownId    int32           `json:"godownId" binding:"required"`
-	Quantity    int32           `json:"quantity"`
-	CreatedBy   int32           `json:"-"`
+// ── Create ────────────────────────────────────────────────────────────────────
+
+type createProductReq struct {
+	Name           string         `json:"name"      binding:"required"`
+	ColorCode      string         `json:"colorCode" binding:"required"`
+	Description    *string        `json:"description"`
+	Image          *string        `json:"image"`
+	MinStockLength pgtype.Numeric `json:"minStockLength"`
+	Remark         *string        `json:"remark"`
 }
 
-type updateProductReq struct {
-	Name        string          `json:"name" binding:"required"`
-	Description *string         `json:"description"`
-	Category    *string         `json:"category"`
-	Price       *pgtype.Numeric `json:"price"`
-	ColorCode   string          `json:"colorCode" binding:"required"`
-	Length      pgtype.Numeric  `json:"length" binding:"required"`
-	MinStock    *pgtype.Numeric `json:"minStock"`
-	UpdatedBy   int32           `json:"-"`
-}
-
-func AddProduct(pool *pgxpool.Pool, queries *store.Queries) gin.HandlerFunc {
+func CreateProduct(queries *store.Queries) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		var req addProductReq
+		var req createProductReq
 		if err := c.ShouldBindJSON(&req); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
+		callerID := middleware.GetUserID(c)
 
-		var price pgtype.Numeric
-		if req.Price != nil {
-			price = *req.Price
-		}
-
-		var minStock pgtype.Numeric
-		if req.MinStock != nil {
-			minStock = *req.MinStock
-		}
-
-		barcode := generateProductBarcode(req.Name, req.ColorCode, req.Length)
-
-		createdBy := int32(4)
-
-		product, err := queries.UpsertProductSKU(c.Request.Context(), store.UpsertProductSKUParams{
+		p, err := queries.CreateProduct(c.Request.Context(), store.CreateProductParams{
 			Name:           req.Name,
-			Description:    req.Description,
-			Category:       req.Category,
-			Price:          price,
 			ColorCode:      req.ColorCode,
-			Barcode:        barcode,
-			StandardLength: req.Length,
-			MinStockLength: minStock,
-			CreatedBy:      &createdBy,
+			Description:    req.Description,
+			Image:          req.Image,
+			MinStockLength: req.MinStockLength,
+			Remark:         req.Remark,
+			CreatedBy:      &callerID,
 		})
 		if err != nil {
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+				c.JSON(http.StatusConflict, gin.H{"error": "product already exists"})
+				return
+			}
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
-
-		stockLength := multiplyNumericByInt32(req.Length, req.Quantity)
-
-		_, err = queries.IncreaseInventoryByBarcode(c.Request.Context(), store.IncreaseInventoryByBarcodeParams{
-			Barcode:     barcode,
-			GodownID:    req.GodownId,
-			StockLength: stockLength,
-			CreatedBy:   &createdBy,
-		})
-		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-			return
-		}
-
-		_, err = queries.CreateInventoryMovement(c.Request.Context(), store.CreateInventoryMovementParams{
-			ScannedCode:  barcode,
-			FromGodownID: nil,
-			ToGodownID:   &req.GodownId,
-			MovementType: "IN",
-			LengthDelta:  stockLength,
-			Remarks:      func(s string) *string { return &s }("New product added in godown inventory"),
-			CreatedBy:    &createdBy,
-		})
-		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-			return
-		}
-
-		res := map[string]interface{}{
-			"id":          product.ID,
-			"name":        product.Name,
-			"description": product.Description,
-			"category":    product.Category,
-			"price":       product.Price,
-			"colorCode":   product.ColorCode,
-			"barcode":     product.Barcode,
-			"length":      product.StandardLength,
-			"quantity":    req.Quantity,
-			"totalLength": stockLength,
-			"minStock":    product.MinStockLength,
-		}
-
-		c.JSON(http.StatusOK, gin.H{"data": res})
+		c.JSON(http.StatusCreated, gin.H{"data": formatProduct(p)})
 	}
 }
 
-func generateProductBarcode(name, colorCode string, length pgtype.Numeric) string {
-	identity := fmt.Sprintf("%s|%s|%s",
-		strings.ToUpper(strings.TrimSpace(name)),
-		strings.ToUpper(strings.TrimSpace(colorCode)),
-		normalizeNumeric(length),
-	)
+// ── List ──────────────────────────────────────────────────────────────────────
 
-	hash := sha1.Sum([]byte(identity))
-	return "PRD-" + strings.ToUpper(hex.EncodeToString(hash[:6]))
-}
-
-func normalizeNumeric(value pgtype.Numeric) string {
-	if !value.Valid || value.Int == nil {
-		return "0"
-	}
-
-	isNegative := value.Int.Sign() < 0
-	abs := new(big.Int).Abs(value.Int)
-	text := abs.String()
-
-	if value.Exp == 0 {
-		if isNegative {
-			return "-" + text
-		}
-		return text
-	}
-
-	if value.Exp > 0 {
-		text = text + strings.Repeat("0", int(value.Exp))
-		if isNegative {
-			return "-" + text
-		}
-		return text
-	}
-
-	scale := int(-value.Exp)
-	if len(text) <= scale {
-		text = strings.Repeat("0", scale-len(text)+1) + text
-	}
-
-	decimalIndex := len(text) - scale
-	integerPart := text[:decimalIndex]
-	fractionPart := strings.TrimRight(text[decimalIndex:], "0")
-
-	if fractionPart == "" {
-		if isNegative {
-			return "-" + integerPart
-		}
-		return integerPart
-	}
-
-	normalized := integerPart + "." + fractionPart
-	if isNegative {
-		return "-" + normalized
-	}
-	return normalized
-}
-
-func multiplyNumericByInt32(value pgtype.Numeric, multiplier int32) pgtype.Numeric {
-	if !value.Valid || value.Int == nil {
-		return pgtype.Numeric{}
-	}
-
-	result := new(big.Int).Mul(value.Int, big.NewInt(int64(multiplier)))
-	return pgtype.Numeric{
-		Int:   result,
-		Exp:   value.Exp,
-		Valid: true,
-	}
-}
-
-func ListAllProducts(queries *store.Queries) gin.HandlerFunc {
+func ListProducts(queries *store.Queries) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		pageSize, err := strconv.ParseInt(c.Query("pageSize"), 10, 32)
-		if err != nil || pageSize <= 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid page size"})
+		limit, offset, ok := parsePagination(c)
+		if !ok {
 			return
 		}
-		pageNo, err := strconv.ParseInt(c.Query("pageNumber"), 10, 32)
-		if err != nil || pageNo <= 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid page number"})
-			return
-		}
-
-		limit := int32(pageSize)
-		offset := int32((pageNo - 1) * pageSize)
-
 		products, err := queries.ListProducts(c.Request.Context(), store.ListProductsParams{
 			Limit:  limit,
 			Offset: offset,
@@ -221,191 +72,271 @@ func ListAllProducts(queries *store.Queries) gin.HandlerFunc {
 			return
 		}
 
-		ist := time.FixedZone("IST", 5*60*60+30*60)
-
-		res := make([]map[string]interface{}, 0, len(products))
-		for _, product := range products {
-			res = append(res, map[string]interface{}{
-				"id":          product.ID,
-				"name":        product.Name,
-				"description": product.Description,
-				"category":    product.Category,
-				"price":       product.Price,
-				"colorCode":   product.ColorCode,
-				"length":      product.StandardLength,
-				"minStock":    product.MinStockLength,
-				"barcode":     product.Barcode,
-				"created_at":  product.CreatedAt.Time.In(ist).Format("2006-01-02T15:04:05Z07:00"),
-				"updated_at":  product.UpdatedAt.Time.In(ist).Format("2006-01-02T15:04:05Z07:00"),
-			})
+		res := make([]gin.H, 0, len(products))
+		for _, p := range products {
+			res = append(res, formatProductRow(p.ID, p.CreatedAt, p.UpdatedAt,
+				p.Name, p.ColorCode, p.Description, p.Image, p.MinStockLength, p.Remark, p.Status))
 		}
 
-		totalProducts := int64(0)
+		total := int64(0)
 		if len(products) > 0 {
-			totalProducts = products[0].TotalProducts
+			total = products[0].TotalCount
 		}
-
-		totalPages := int64(0)
-		if totalProducts > 0 {
-			totalPages = (totalProducts + int64(limit) - 1) / int64(limit)
-		}
-
 		c.JSON(http.StatusOK, gin.H{
-			"data": res,
-			"pagination": gin.H{
-				"pageNumber":    pageNo,
-				"pageSize":      pageSize,
-				"totalProducts": totalProducts,
-				"totalPages":    totalPages,
-			},
+			"data":       res,
+			"pagination": paginationMeta(limit, offset, total),
 		})
 	}
 }
 
-func GetProductByID(queries *store.Queries) gin.HandlerFunc {
+// ── Get Product List ──────────────────────────────────────────────────────────────────────
+
+func GetProductList(queries *store.Queries) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		id, err := strconv.ParseInt(c.Param("id"), 10, 32)
+		products, err := queries.GetProductsName(c.Request.Context())
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid product id"})
-			return
-		}
-
-		product, err := queries.GetProductByID(c.Request.Context(), int32(id))
-		if err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				c.JSON(http.StatusNotFound, gin.H{"error": "Product not found"})
-				return
-			}
-
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 
-		ist := time.FixedZone("IST", 5*60*60+30*60)
-		res := map[string]interface{}{
-			"id":          product.ID,
-			"name":        product.Name,
-			"description": product.Description,
-			"category":    product.Category,
-			"price":       product.Price,
-			"colorCode":   product.ColorCode,
-			"barcode":     product.Barcode,
-			"length":      product.StandardLength,
-			"minStock":    product.MinStockLength,
-			"created_at":  product.CreatedAt.Time.In(ist).Format("2006-01-02T15:04:05Z07:00"),
-			"updated_at":  product.UpdatedAt.Time.In(ist).Format("2006-01-02T15:04:05Z07:00"),
+		c.JSON(http.StatusOK, gin.H{
+			"data": products,
+		})
+	}
+}
+
+// ── Search ────────────────────────────────────────────────────────────────────
+
+func SearchProducts(queries *store.Queries) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		limit, offset, ok := parsePagination(c)
+		if !ok {
+			return
 		}
 
+		// Convert empty strings to empty strings (NULL passed to DB for proper filtering)
+		name := c.Query("name")
+		colorCode := c.Query("colorCode")
+
+		products, err := queries.SearchProducts(c.Request.Context(), store.SearchProductsParams{
+			Column1: name,
+			Column2: colorCode,
+			Limit:   limit,
+			Offset:  offset,
+		})
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+
+		res := make([]gin.H, 0, len(products))
+		for _, p := range products {
+			res = append(res, formatProductRow(p.ID, p.CreatedAt, p.UpdatedAt,
+				p.Name, p.ColorCode, p.Description, p.Image, p.MinStockLength, p.Remark, p.Status))
+		}
+		total := int64(0)
+		if len(products) > 0 {
+			total = products[0].TotalCount
+		}
+		c.JSON(http.StatusOK, gin.H{
+			"data":       res,
+			"pagination": paginationMeta(limit, offset, total),
+		})
+	}
+}
+
+// ── Get by ID (with rolls) ────────────────────────────────────────────────────
+
+func GetProductByID(queries *store.Queries) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		id, ok := parseID(c, "id")
+		if !ok {
+			return
+		}
+		p, err := queries.GetProductByID(c.Request.Context(), id)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				c.JSON(http.StatusNotFound, gin.H{"error": "product not found"})
+				return
+			}
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+
+		rolls, err := queries.ListRollsByProduct(c.Request.Context(), id)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		rollsRes := make([]gin.H, 0, len(rolls))
+		for _, r := range rolls {
+			rollsRes = append(rollsRes, formatRollBasic(r))
+		}
+
+		variants, err := queries.ListOtherVariantsByName(c.Request.Context(), store.ListOtherVariantsByNameParams{
+			Name:      p.Name,
+			CurrentID: p.ID,
+			ColorCode: p.ColorCode,
+		})
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+
+		variantsRes := make([]gin.H, 0, len(variants))
+		for _, v := range variants {
+			variantsRes = append(variantsRes, formatProductRow(v.ID, v.CreatedAt, v.UpdatedAt,
+				v.Name, v.ColorCode, v.Description, v.Image, v.MinStockLength, v.Remark, v.Status))
+		}
+
+		res := formatProductRow(p.ID, p.CreatedAt, p.UpdatedAt,
+			p.Name, p.ColorCode, p.Description, p.Image, p.MinStockLength, p.Remark, p.Status)
+		res["rolls"] = rollsRes
+		res["otherVariants"] = variantsRes
 		c.JSON(http.StatusOK, gin.H{"data": res})
 	}
 }
 
-func GetProductsByName(queries *store.Queries) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		name := c.Query("name")
-		if name == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "name is required"})
-			return
-		}
+// ── Update ────────────────────────────────────────────────────────────────────
 
-		products, err := queries.GetProductsByName(c.Request.Context(), name)
-		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-			return
-		}
-
-		ist := time.FixedZone("IST", 5*60*60+30*60)
-		res := make([]map[string]interface{}, 0, len(products))
-		for _, product := range products {
-			res = append(res, map[string]interface{}{
-				"id":          product.ID,
-				"name":        product.Name,
-				"description": product.Description,
-				"category":    product.Category,
-				"price":       product.Price,
-				"colorCode":   product.ColorCode,
-				"barcode":     product.Barcode,
-				"length":      product.StandardLength,
-				"minStock":    product.MinStockLength,
-				"created_at":  product.CreatedAt.Time.In(ist).Format("2006-01-02T15:04:05Z07:00"),
-				"updated_at":  product.UpdatedAt.Time.In(ist).Format("2006-01-02T15:04:05Z07:00"),
-			})
-		}
-
-		c.JSON(http.StatusOK, gin.H{"data": res})
-	}
+type updateProductReq struct {
+	Name           string         `json:"name"      binding:"required"`
+	ColorCode      string         `json:"colorCode" binding:"required"`
+	Description    string         `json:"description"`
+	Image          string         `json:"image"`
+	MinStockLength pgtype.Numeric `json:"minStockLength"`
+	Remark         string         `json:"remark"`
+	Status         string         `json:"status" binding:"required,oneof=in-stock deactivated out-of-stock"`
 }
 
 func UpdateProduct(queries *store.Queries) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		id, err := strconv.ParseInt(c.Param("id"), 10, 32)
-		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid product id"})
+		id, ok := parseID(c, "id")
+		if !ok {
 			return
 		}
-
 		var req updateProductReq
 		if err := c.ShouldBindJSON(&req); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
+		callerID := middleware.GetUserID(c)
 
-		var price pgtype.Numeric
-		if req.Price != nil {
-			price = *req.Price
-		}
-
-		updatedBy := int32(4)
-
-		product, err := queries.UpdateProduct(c.Request.Context(), store.UpdateProductParams{
-			ID:             int32(id),
+		p, err := queries.UpdateProduct(c.Request.Context(), store.UpdateProductParams{
+			ID:             id,
 			Name:           req.Name,
-			Description:    req.Description,
-			Category:       req.Category,
-			Price:          price,
 			ColorCode:      req.ColorCode,
-			StandardLength: req.Length,
-			MinStockLength: *req.MinStock,
-			UpdatedBy:      &updatedBy,
+			Description:    &req.Description,
+			Image:          &req.Image,
+			MinStockLength: req.MinStockLength,
+			Remark:         &req.Remark,
+			Status:         req.Status,
+			UpdatedBy:      &callerID,
 		})
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
-				c.JSON(http.StatusNotFound, gin.H{"error": "Product not found"})
+				c.JSON(http.StatusNotFound, gin.H{"error": "product not found"})
 				return
 			}
-
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
-
-		ist := time.FixedZone("IST", 5*60*60+30*60)
-		res := map[string]interface{}{
-			"id":          product.ID,
-			"name":        product.Name,
-			"description": product.Description,
-			"category":    product.Category,
-			"price":       product.Price,
-			"colorCode":   product.ColorCode,
-			"length":      product.StandardLength,
-			"minStock":    product.MinStockLength,
-			"updated_at":  product.UpdatedAt.Time.In(ist).Format("2006-01-02T15:04:05Z07:00"),
-		}
-
-		c.JSON(http.StatusOK, gin.H{"data": res})
+		c.JSON(http.StatusOK, gin.H{"data": formatProductRow(p.ID, p.CreatedAt, p.UpdatedAt,
+			p.Name, p.ColorCode, p.Description, p.Image, p.MinStockLength, p.Remark, p.Status)})
 	}
 }
 
-func DistinctProduct(queries *store.Queries) gin.HandlerFunc {
+// ── Delete ────────────────────────────────────────────────────────────────────
+
+func DeleteProduct(queries *store.Queries) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		product, err := queries.GetDistinctProducts(c.Request.Context(), store.GetDistinctProductsParams{
-			Limit:  10,
-			Offset: 0,
-		})
+		id, ok := parseID(c, "id")
+		if !ok {
+			return
+		}
+		callerID := middleware.GetUserID(c)
+		if err := queries.SoftDeleteProduct(c.Request.Context(), store.SoftDeleteProductParams{
+			ID:        id,
+			DeletedBy: &callerID,
+		}); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"message": "product deleted"})
+	}
+}
+
+func GetProductImage(queries *store.Queries) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		id, ok := parseID(c, "id")
+		if !ok {
+			return
+		}
+
+		imageUrl, err := queries.GetProductImage(c.Request.Context(), id)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 
-		c.JSON(http.StatusOK, gin.H{"data": product})
+		c.JSON(http.StatusOK, gin.H{
+			"data": imageUrl,
+		})
+	}
+}
+
+// ── Formatters ────────────────────────────────────────────────────────────────
+
+// formatProduct formats a CreateProductRow (returned by CreateProduct query).
+func formatProduct(p store.CreateProductRow) gin.H {
+	return formatProductRow(p.ID, p.CreatedAt, p.UpdatedAt,
+		p.Name, p.ColorCode, p.Description, p.Image, p.MinStockLength, p.Remark, "")
+}
+
+// formatProductRow is the shared formatter for all product query result types.
+func formatProductRow(
+	id int32,
+	createdAt, updatedAt pgtype.Timestamptz,
+	name, colorCode string,
+	description *string,
+	image *string, minStockLength pgtype.Numeric, remark *string,
+	status string,
+) gin.H {
+	h := gin.H{
+		"id":               id,
+		"name":             name,
+		"colorCode":        colorCode,
+		"description":      description,
+		"image":            image,
+		"min_stock_length": minStockLength,
+		"remark":           remark,
+		"created_at":       internal.FormatTime(createdAt),
+		"updated_at":       internal.FormatTime(updatedAt),
+	}
+	if status != "" {
+		h["status"] = status
+	}
+	return h
+}
+
+// nullableString converts an empty string to nil, otherwise returns a pointer.
+func nullableString(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
+// paginationMeta builds the standard pagination envelope.
+func paginationMeta(limit, offset int32, total int64) gin.H {
+	totalPages := int64(0)
+	if limit > 0 && total > 0 {
+		totalPages = (total + int64(limit) - 1) / int64(limit)
+	}
+	return gin.H{
+		"pageSize":   limit,
+		"pageNumber": pageNumber(offset, limit),
+		"total":      total,
+		"totalPages": totalPages,
 	}
 }

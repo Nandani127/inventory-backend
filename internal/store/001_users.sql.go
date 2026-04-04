@@ -13,9 +13,8 @@ import (
 
 const checkUserExists = `-- name: CheckUserExists :one
 SELECT EXISTS (
-    SELECT 1
-    FROM users
-    WHERE username = $1 AND deleted_at IS NULL
+  SELECT 1 FROM users
+  WHERE username = $1 AND deleted_at IS NULL
 )
 `
 
@@ -80,9 +79,9 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (CreateU
 }
 
 const getUserByID = `-- name: GetUserByID :one
-SELECT u.id, u.created_at, u.updated_at, u.name, u.username, u.phone, u.doj, u.salary, u.role
-FROM users u
-WHERE u.id = $1 AND u.deleted_at IS NULL
+SELECT id, created_at, updated_at, name, username, phone, doj, salary, role
+FROM users
+WHERE id = $1 AND deleted_at IS NULL
 `
 
 type GetUserByIDRow struct {
@@ -148,25 +147,32 @@ func (q *Queries) GetUserByUsername(ctx context.Context, username string) (GetUs
 }
 
 const getUsersExceptAdmin = `-- name: GetUsersExceptAdmin :many
-SELECT id, created_at, name, username, phone, doj, salary, role
+SELECT id, created_at, name, username, phone, doj, salary, role, COUNT(*) OVER() AS total_count
 FROM users
 WHERE role <> 'admin' AND deleted_at IS NULL
 ORDER BY id DESC
+LIMIT $1 OFFSET $2
 `
 
-type GetUsersExceptAdminRow struct {
-	ID        int32              `json:"id"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
-	Name      *string            `json:"name"`
-	Username  string             `json:"username"`
-	Phone     *string            `json:"phone"`
-	Doj       pgtype.Date        `json:"doj"`
-	Salary    pgtype.Numeric     `json:"salary"`
-	Role      string             `json:"role"`
+type GetUsersExceptAdminParams struct {
+	Limit  int32 `json:"limit"`
+	Offset int32 `json:"offset"`
 }
 
-func (q *Queries) GetUsersExceptAdmin(ctx context.Context) ([]GetUsersExceptAdminRow, error) {
-	rows, err := q.db.Query(ctx, getUsersExceptAdmin)
+type GetUsersExceptAdminRow struct {
+	ID         int32              `json:"id"`
+	CreatedAt  pgtype.Timestamptz `json:"created_at"`
+	Name       *string            `json:"name"`
+	Username   string             `json:"username"`
+	Phone      *string            `json:"phone"`
+	Doj        pgtype.Date        `json:"doj"`
+	Salary     pgtype.Numeric     `json:"salary"`
+	Role       string             `json:"role"`
+	TotalCount int64              `json:"total_count"`
+}
+
+func (q *Queries) GetUsersExceptAdmin(ctx context.Context, arg GetUsersExceptAdminParams) ([]GetUsersExceptAdminRow, error) {
+	rows, err := q.db.Query(ctx, getUsersExceptAdmin, arg.Limit, arg.Offset)
 	if err != nil {
 		return nil, err
 	}
@@ -183,6 +189,7 @@ func (q *Queries) GetUsersExceptAdmin(ctx context.Context) ([]GetUsersExceptAdmi
 			&i.Doj,
 			&i.Salary,
 			&i.Role,
+			&i.TotalCount,
 		); err != nil {
 			return nil, err
 		}
@@ -192,4 +199,15 @@ func (q *Queries) GetUsersExceptAdmin(ctx context.Context) ([]GetUsersExceptAdmi
 		return nil, err
 	}
 	return items, nil
+}
+
+const softDeleteUser = `-- name: SoftDeleteUser :exec
+UPDATE users
+SET deleted_at = now(), updated_at = now()
+WHERE id = $1 AND deleted_at IS NULL
+`
+
+func (q *Queries) SoftDeleteUser(ctx context.Context, id int32) error {
+	_, err := q.db.Exec(ctx, softDeleteUser, id)
+	return err
 }
