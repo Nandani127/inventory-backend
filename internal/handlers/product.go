@@ -1,12 +1,19 @@
 package handlers
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"gk-decor/internal"
 	"gk-decor/internal/middleware"
 	"gk-decor/internal/store"
 	"net/http"
+	"os"
+	"path/filepath"
+	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -52,6 +59,37 @@ func CreateProduct(queries *store.Queries) gin.HandlerFunc {
 			return
 		}
 		c.JSON(http.StatusCreated, gin.H{"data": formatProduct(p)})
+	}
+}
+
+func UploadProductImage(s3Client *s3.Client) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		file, header, err := c.Request.FormFile("image")
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "no image provided"})
+			return
+		}
+		defer file.Close()
+
+		// Generate unique filename
+		ext := filepath.Ext(header.Filename)
+		filename := fmt.Sprintf("%d%s", time.Now().UnixNano(), ext)
+
+		// Upload to R2
+		_, err = s3Client.PutObject(context.TODO(), &s3.PutObjectInput{
+			Bucket:      aws.String(os.Getenv("R2_BUCKET")),
+			Key:         aws.String(filename),
+			Body:        file,
+			ContentType: aws.String(header.Header.Get("Content-Type")),
+		})
+		if err != nil {
+			fmt.Println("error", err.Error())
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+
+		imageURL := fmt.Sprintf("%s/%s", os.Getenv("R2_PUBLIC_URL"), filename)
+		c.JSON(http.StatusOK, gin.H{"url": imageURL})
 	}
 }
 
@@ -193,6 +231,7 @@ func GetProductByID(queries *store.Queries) gin.HandlerFunc {
 			p.Name, p.ColorCode, p.Description, p.Image, p.MinStockLength, p.Remark, p.Status)
 		res["rolls"] = rollsRes
 		res["otherVariants"] = variantsRes
+		res["total_avail_length"] = p.TotalAvailLength
 		c.JSON(http.StatusOK, gin.H{"data": res})
 	}
 }

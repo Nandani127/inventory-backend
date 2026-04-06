@@ -5,11 +5,12 @@ import (
 	"gk-decor/internal/middleware"
 	"gk-decor/internal/store"
 
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-func SetupRoutes(router *gin.Engine, pool *pgxpool.Pool) {
+func SetupRoutes(router *gin.Engine, pool *pgxpool.Pool, s3Client *s3.Client) {
 	queries := store.New(pool)
 
 	api := router.Group("/api")
@@ -28,6 +29,7 @@ func SetupRoutes(router *gin.Engine, pool *pgxpool.Pool) {
 	// Products
 	auth.POST("/products", handlers.CreateProduct(queries))
 	auth.GET("/products", handlers.ListProducts(queries))
+	auth.POST("/products/image", handlers.UploadProductImage(s3Client))
 	auth.GET("/products/search", handlers.SearchProducts(queries))
 	auth.GET("/products/:id", handlers.GetProductByID(queries))
 	auth.PUT("/products/:id", handlers.UpdateProduct(queries))

@@ -12,7 +12,32 @@ import (
 
 	"github.com/gin-contrib/cors"
 	"github.com/gin-gonic/gin"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
+
+func initR2Client() *s3.Client {
+	cfg, err := config.LoadDefaultConfig(context.TODO(),
+		config.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(
+			os.Getenv("R2_ACCESS_KEY_ID"),
+			os.Getenv("R2_SECRET_ACCESS_KEY"),
+			"",
+		)),
+		config.WithRegion("auto"),
+	)
+	if err != nil {
+		log.Fatal("failed to init R2 client:", err)
+	}
+
+	client := s3.NewFromConfig(cfg, func(o *s3.Options) {
+		o.BaseEndpoint = aws.String(os.Getenv("R2_ENDPOINT"))
+	})
+
+	return client
+}
 
 func main() {
 	gin.SetMode(gin.ReleaseMode)
@@ -36,7 +61,7 @@ func main() {
 	if true {
 		fmt.Println("📦 Running database migrations...")
 		mctx, cancelMig := context.WithTimeout(context.Background(), 30*time.Second)
-		if err := migrations.Up(mctx, os.Getenv("DATABASE_URL")); err != nil {
+		if err := migrations.Up(mctx, "postgres://postgres:Axipays@2025@localhost:5432/gkdecor?sslmode=disable"); err != nil {
 			cancelMig()
 			log.Fatalf("migration failed: %s", err.Error())
 		}
@@ -58,7 +83,9 @@ func main() {
 		fmt.Println("✅ Database pool closed")
 	}()
 
-	routes.SetupRoutes(router, pool)
+	s3Client := initR2Client()
+
+	routes.SetupRoutes(router, pool, s3Client)
 
 	port := os.Getenv("PORT")
 	if port == "" {

@@ -116,22 +116,29 @@ func (q *Queries) CreateProduct(ctx context.Context, arg CreateProductParams) (C
 }
 
 const getProductByID = `-- name: GetProductByID :one
-SELECT id, created_at, updated_at, name, color_code, description, image, min_stock_length, remark, status
-FROM products
-WHERE id = $1 AND deleted_at IS NULL
+SELECT
+  p.id, p.created_at, p.updated_at, p.name, p.color_code,
+  p.description, p.image, p.min_stock_length, p.remark, p.status,
+  COALESCE(SUM(gi.total_length), 0) AS total_avail_length
+FROM products p
+LEFT JOIN product_rolls pr ON pr.product_id = p.id AND pr.deleted_at IS NULL
+LEFT JOIN godown_inventory gi ON gi.roll_id = pr.id
+WHERE p.id = $1 AND p.deleted_at IS NULL
+GROUP BY p.id
 `
 
 type GetProductByIDRow struct {
-	ID             int32              `json:"id"`
-	CreatedAt      pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
-	Name           string             `json:"name"`
-	ColorCode      string             `json:"color_code"`
-	Description    *string            `json:"description"`
-	Image          *string            `json:"image"`
-	MinStockLength pgtype.Numeric     `json:"min_stock_length"`
-	Remark         *string            `json:"remark"`
-	Status         string             `json:"status"`
+	ID               int32              `json:"id"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+	Name             string             `json:"name"`
+	ColorCode        string             `json:"color_code"`
+	Description      *string            `json:"description"`
+	Image            *string            `json:"image"`
+	MinStockLength   pgtype.Numeric     `json:"min_stock_length"`
+	Remark           *string            `json:"remark"`
+	Status           string             `json:"status"`
+	TotalAvailLength interface{}        `json:"total_avail_length"`
 }
 
 func (q *Queries) GetProductByID(ctx context.Context, id int32) (GetProductByIDRow, error) {
@@ -148,6 +155,7 @@ func (q *Queries) GetProductByID(ctx context.Context, id int32) (GetProductByIDR
 		&i.MinStockLength,
 		&i.Remark,
 		&i.Status,
+		&i.TotalAvailLength,
 	)
 	return i, err
 }
