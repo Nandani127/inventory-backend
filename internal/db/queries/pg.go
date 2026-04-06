@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"os"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -53,7 +54,7 @@ func ConnectPool() (*pgxpool.Pool, error) {
 
 // parsePoolConfig creates a pgxpool configuration with optimized settings
 func parsePoolConfig() (*pgxpool.Config, error) {
-	poolConfig, err := pgxpool.ParseConfig("postgres://postgres:Axipays@2025@localhost:5432/gkdecor?sslmode=disable")
+	poolConfig, err := pgxpool.ParseConfig(os.Getenv("DATABASE_URL"))
 	if err != nil {
 		return nil, err
 	}
